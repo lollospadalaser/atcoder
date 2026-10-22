@@ -38,6 +38,20 @@ at 2400 and truncate the tail (measured on abc300, 6,487 rated participants):
 K=150 is the default, and matches the exact-history result (MAE 10.0) at ~150
 requests for a whole contest instead of thousands.
 
+### Two different errors, don't mix them up
+
+| what is measured | error |
+|---|---|
+| **rating** from performances (the chain) | MAE **0.25**, 294,838 transitions, nothing outside ±0.5 |
+| **performance** from rank (the seed) | MAE **9-10**, i.e. ±9 performance points |
+| **rating** end-to-end (perf from rank -> rating) | MAE **0.35**, 99.7% within ±5, p90 1 point (649 users on abc300) |
+
+The performance error is large but mostly washes out: the chain averages
+performances with 0.9 weights, so the newest contest carries only ~10% for an
+established user. The exception is the **first** contest, where
+`rating = perf - 1200` makes the error 1:1 — a ±9 performance error is a ±9
+rating error there.
+
 Two definitions decide everything for the performance step, and both were found
 empirically:
 
