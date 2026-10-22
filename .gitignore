@@ -2,4 +2,5 @@ cache/
 out/*.json
 out/*.csv
 out/*.html
+.session_cookies.json
 __pycache__/

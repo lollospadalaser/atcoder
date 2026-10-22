@@ -131,7 +131,41 @@ Merged-rating recipe (`amerge.py`): convert each AtCoder performance to a
 CF-equivalent performance, then apply Codeforces' own `delta = (perf - rating)/2`
 to the running CF rating, with real CF contests applied at their official delta.
 
+## Session (virtual standings need a login)
+
+`results/json` is public; `standings/json` and `standings/virtual/json` are 302
+unless signed in. A dedicated Chrome for Testing profile belongs to the agent:
+
+```bash
+# one manual login, ever (you type the credentials in the visible window)
+"$HOME/.hermes/tools/chromium-1208/chrome-mac-arm64/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing" \
+  --user-data-dir="$HOME/.hermes/browser-profiles/atcoder" \
+  --remote-debugging-port=9334 "https://atcoder.jp/login"
+
+# copy the session into .session_cookies.json (0600, gitignored)
+~/.hermes/installs/*/environments/*/venv/bin/python3 tools/session_refresh.py
+```
+
+The profile is separate from Lollo's own Chrome, so nothing is harvested from it.
+Afterwards it runs `--headless=new` on the same user-data-dir and the session
+survives restarts. Expired cookies fail loudly (`SessionError`), never silently.
+
 ## Virtual contests (no rated history)
+
+`avirtual.py` does the whole job automatically for contests where AtCoder has a
+virtual run recorded: your run's score/elapsed come from
+`standings/virtual/json`, your rank from inserting that run into the contest's
+real `standings/json` by (score desc, elapsed asc), limited to the rated
+participants; then performance, cap, exaggeration on the first contest, chain.
+
+```bash
+avirtual.py --contest abc395
+avirtual.py --all --csv out/virtual_rating.csv
+```
+
+Measured on Lollo's own runs: 25 of the 55 contests he has submissions in are
+real virtual participations (the other 29 are practice submissions, which AtCoder
+does not record as virtual runs), final simulated rating **1481**.
 
 AtCoder stores nothing for virtual participation, so there is no history to
 extend. `asimulate.py` keeps its own chain in `out/sim_<handle>.json`: give it
