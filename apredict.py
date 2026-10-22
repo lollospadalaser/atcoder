@@ -63,11 +63,22 @@ def build_seed(res, cid):
     return field, exact, windowed, proxy
 
 
+def _epoch(value):
+    """history EndTime is an ISO string, contest starts are epoch seconds."""
+    if isinstance(value, int):
+        return value
+    import datetime as dt
+    try:
+        return int(dt.datetime.fromisoformat(value).timestamp())
+    except (TypeError, ValueError):
+        return 0
+
+
 def my_chain(user, before_ts=None):
     hist = api.history(user, ttl=None)
-    rated = sorted([h for h in hist if h.get('IsRated')], key=lambda h: h['EndTime'])
+    rated = sorted([h for h in hist if h.get('IsRated')], key=lambda h: _epoch(h['EndTime']))
     if before_ts:
-        rated = [h for h in rated if h['EndTime'] < before_ts]
+        rated = [h for h in rated if _epoch(h['EndTime']) < before_ts]
     return [h.get('Performance') for h in rated]
 
 
@@ -101,7 +112,9 @@ def main():
     def capped(p):
         return p if cap is None else min(p, cap)
 
-    chain = my_chain(args.user)
+    # only contests BEFORE the target: appending to a future-loaded chain is wrong
+    start_ts = meta.get('start_epoch_second')
+    chain = my_chain(args.user, before_ts=start_ts)
     base = formula.rating_after(chain)[-1] if chain else 800.0
     print(f'you: {len(chain)} rated contests, current rating {base:.0f}')
 
