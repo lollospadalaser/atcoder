@@ -21,7 +21,7 @@ import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
-from atlib import api, formula, ranges  # noqa: E402
+from atlib import api, field as fieldmod, formula, ranges  # noqa: E402
 
 
 def center_for(cid, ts=None):
@@ -32,21 +32,35 @@ def center_for(cid, ts=None):
 
 
 def build_seed(res, cid):
+    """APerf per rated participant: exact history when cached, else the
+    cheap neighbouring-contest window (~60 requests for the whole field)."""
     end_ts = res[0].get('EndTime')
     center = center_for(cid, None)
-    exact = proxy = 0
+    exact = windowed = proxy = 0
+    window = None
     field = []
     for i in formula.contest_field(res):
         e = res[i]
         path = api._path(f'hist__{e["UserScreenName"].lower()}')
         hist = api._read(path) if os.path.exists(path) else None
-        if hist is None:
-            field.append(float(e.get('OldRating') or center))
-            proxy += 1
-        else:
+        if hist is not None:
             field.append(formula.aperf_from_history(hist, end_ts, center))
             exact += 1
-    return field, exact, proxy
+            continue
+        if window is None:
+            if os.environ.get('AT_NO_WINDOW'):
+                window = {}
+            else:
+                print('  building APerf from neighbouring contests (cheap fallback)',
+                      flush=True)
+                window = fieldmod.aperf_map(cid, k=60)
+        if e['UserScreenName'] in window:
+            field.append(window[e['UserScreenName']])
+            windowed += 1
+        else:
+            field.append(float(e.get('OldRating') or center))
+            proxy += 1
+    return field, exact, windowed, proxy
 
 
 def my_chain(user, before_ts=None):
@@ -71,14 +85,14 @@ def main():
     meta = api.contest_meta(cid) or {}
     rr = ranges.parse_rate_change(meta.get('rate_change'))
     cap = ranges.perf_cap(cid, rr)
-    field, exact, proxy = build_seed(res, cid)
+    field, exact, windowed, proxy = build_seed(res, cid)
     lo, table = formula.seed_table(field)
 
     rated_n = len(field)
     print(f'{cid}: {len(res)} participants, {rated_n} rated | range {ranges.fmt(rr)} | '
           f'cap {cap if cap else "none"}')
-    print(f'seed: {exact} exact APerf, {proxy} rating proxies '
-          f'({100*exact/max(1,rated_n):.0f}% exact)')
+    print(f'seed: {exact} exact APerf, {windowed} from neighbouring contests, '
+          f'{proxy} rating proxies ({100*exact/max(1,rated_n):.0f}% exact)')
 
     def perf_of_rank(rank):
         rank = max(1, min(rated_n, rank))
