@@ -72,10 +72,22 @@ x1=0, x2=3900 (AtCoder)   y1=-940, y2=4215 (Codeforces)
 CF = 0.7565 * AC + 711
 ```
 
-`fit_conversion.py` fits a monotone (isotonic) map on users present on both
-sites instead, and `eval_conversion.py` scores that line, a least-squares line
-and the isotonic fit with 5-fold cross-validation on held-out users. Whatever
-wins is what `amerge.py` ships, always labelled as a regression.
+`fit_conversion.py` fits a monotone (isotonic) map instead, and
+`eval_conversion.py` scores every candidate with 5-fold cross-validation on held
+out users. Measured on 8,635 matched pairs (`build_pairs.py` intersects
+Codeforces' single `user.ratedList` call with AtCoder handles already cached):
+
+| candidate | MAE | RMSE | bias | within 100 |
+|---|---|---|---|---|
+| silverfoxxxy's line | 412 | 525 | -240 | 16.4% |
+| pure linear fit | 296 | 391 | +0 | 22.1% |
+| isotonic fit | **295** | 392 | -19 | 22.6% |
+| identity (AC = CF) | 797 | 938 | -736 | 6.5% |
+
+So the widely linked converter is the worst option, and the relationship is
+essentially linear. The scatter is huge: a rating conversion carries roughly
++-300 points of uncertainty per person, which no formula fixes. `amerge.py`
+ships the isotonic map and labels it as an approximation.
 
 Merged-rating recipe (`amerge.py`): convert each AtCoder performance to a
 CF-equivalent performance, then apply Codeforces' own `delta = (perf - rating)/2`

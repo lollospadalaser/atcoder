@@ -91,12 +91,44 @@ def isotonic(xs, ys):
     return [(b[2] / b[1], b[0] / b[1]) for b in blocks]
 
 
+def write_map(pairs, args):
+    xs = [p[0] for p in pairs]
+    ys = [p[1] for p in pairs]
+    pts = isotonic(xs, ys)
+    compact = []
+    for x, y in pts:
+        if compact and abs(x - compact[-1][0]) < 40:
+            continue
+        compact.append([round(x), round(y)])
+    errs = [interp(compact, x) - y for x, y in pairs]
+    mae = sum(abs(e) for e in errs) / len(errs)
+    bias = sum(errs) / len(errs)
+    print(f'fit: {len(compact)} breakpoints, in-sample MAE {mae:.0f}, bias {bias:+.0f}')
+    os.makedirs(os.path.dirname(os.path.abspath(args.out)), exist_ok=True)
+    json.dump({'source': 'isotonic fit on users present on AtCoder and Codeforces',
+               'n': len(pairs), 'mae_in_sample': round(mae, 1), 'bias': round(bias, 1),
+               'points': compact}, open(args.out, 'w'), indent=1)
+    print(f'wrote {args.out}')
+    for x, y in compact[:5] + compact[-3:]:
+        print(f'  AtCoder {x:>5} -> CF {y:>5}')
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('--contests', default='arc180,agc071')
     ap.add_argument('--out', default='out/cf_atcoder_map.json')
     ap.add_argument('--limit', type=int, default=600, help='how many AtCoder handles to probe')
+    ap.add_argument('--top', type=int, default=200,
+                    help='also include the N highest-rated handles (yield on CF is far higher)')
     args = ap.parse_args()
+
+    # if build_pairs.py already produced pairs, use them: no probing at all
+    pairs_path = os.path.join(HERE, 'out', 'cf_sample_pairs.json')
+    if os.path.exists(pairs_path) and not os.environ.get('AT_PROBE'):
+        pairs = json.load(open(pairs_path))
+        print(f'using {len(pairs)} pairs from build_pairs.py (no probing)')
+        write_map(pairs, args)
+        return
 
     samples = {}
     for cid in args.contests.split(','):
@@ -114,6 +146,8 @@ def main():
     random.seed(7)
     random.shuffle(handles)
     handles = handles[:args.limit]
+    ranked = sorted(samples, key=lambda h: -samples[h])[:args.top]
+    handles = list(dict.fromkeys(handles + ranked))
 
     cache_path = os.path.join(HERE, 'out', 'cf_rating_cache.json')
     cache = {}
