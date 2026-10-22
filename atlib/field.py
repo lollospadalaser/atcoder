@@ -29,7 +29,7 @@ def series_of(cid):
     return kind if kind in SERIES else None
 
 
-def previous_contests(cid, k=40):
+def previous_contests(cid, k=150):
     """The k rated contests of ANY series immediately before this one.
 
     A user's history spans ABC, ARC and AGC, so limiting the window to the same
@@ -48,7 +48,7 @@ def previous_contests(cid, k=40):
     return [c['id'] for c in same[-k:]]
 
 
-def perf_history(cid, k=40, include_self=False, progress=False):
+def perf_history(cid, k=150, include_self=False, progress=False):
     """user -> [(end_time, performance)] from the k contests before `cid`."""
     ids = previous_contests(cid, k)
     if include_self:
@@ -72,7 +72,7 @@ def perf_history(cid, k=40, include_self=False, progress=False):
     return out
 
 
-def aperf_map(cid, k=40, center=None, progress=False):
+def aperf_map(cid, k=150, center=None, progress=False):
     """APerf for every participant of `cid`."""
     if center is None:
         center = formula.center_for(None)

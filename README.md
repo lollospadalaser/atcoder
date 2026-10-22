@@ -24,12 +24,19 @@ in the same run is not meaningful — the field there was only partly cached, so
 uncached participants fell back to the seed and the +88 bias measures the
 missing histories, not the formula.)
 
-The cheap seed (`atlib/field.py`, ~60 neighbouring `results/json` calls instead of
-one history fetch per participant) is measurably worse than exact histories, and
-the gap grows with how many ABC rounds sit in the window: ABC performances are
-capped at 2400, so a 3500-rated player's APerf comes out too low and the whole
-field looks weaker (that is the +46 bias on arc180). Use cached exact histories
-when you have them.
+The cheap seed (`atlib/field.py`) rebuilds everyone's APerf from the K preceding
+contests' `results/json` instead of one history fetch per participant. Accuracy
+depends almost entirely on K, because ABC performances in that window are capped
+at 2400 and truncate the tail (measured on abc300, 6,487 rated participants):
+
+| K | MAE | bias | within ±10 | p90 |
+|---|---|---|---|---|
+| 60 | 19.15 | +19.2 | 52.9% | 26 |
+| 100 | 13.06 | +13.0 | 89.2% | 17 |
+| 150 | **9.44** | +9.3 | 90.0% | 16 |
+
+K=150 is the default, and matches the exact-history result (MAE 10.0) at ~150
+requests for a whole contest instead of thousands.
 
 Two definitions decide everything for the performance step, and both were found
 empirically:
@@ -56,6 +63,8 @@ apredict.py --contest abc350 --target 1900   # what rank/performance you need
 ahistory.py --user lollospadalaser --csv out/history.csv --html out/history.html
 asuggest.py --rating 1800 --count 10         # unsolved problems at your level
 apick.py --user lollospadalaser --count 3    # random unsolved ABC/ARC/AGC
+asimulate.py --contest abc300 --rank 1500    # rating from a virtual contest
+asimulate.py --list                          # the simulated chain so far
 
 fit_conversion.py                            # AtCoder -> CF map from real users
 eval_conversion.py                           # score it with cross-validation
@@ -107,6 +116,19 @@ ships the isotonic map and labels it as an approximation.
 Merged-rating recipe (`amerge.py`): convert each AtCoder performance to a
 CF-equivalent performance, then apply Codeforces' own `delta = (perf - rating)/2`
 to the running CF rating, with real CF contests applied at their official delta.
+
+## Virtual contests (no rated history)
+
+AtCoder stores nothing for virtual participation, so there is no history to
+extend. `asimulate.py` keeps its own chain in `out/sim_<handle>.json`: give it
+the rank from your virtual run (the standings page of that run) and it computes
+the performance with the official seed, applies the newcomer exaggeration
+`Perf = (Perf - Center) * 1.5 + Center` on the first contest, and appends the
+capped performance to the chain. The first contest therefore lands at
+`rating = perf - 1200`, exactly like a real first participation.
+
+Score -> rank would be nicer than rank -> performance, but `standings/json` is
+login-only (302), so the rank has to come from you.
 
 ## Cache
 

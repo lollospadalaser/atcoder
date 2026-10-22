@@ -53,7 +53,7 @@ def build_seed(res, cid):
             else:
                 print('  building APerf from neighbouring contests (cheap fallback)',
                       flush=True)
-                window = fieldmod.aperf_map(cid, k=60)
+                window = fieldmod.aperf_map(cid, k=150)
         if e['UserScreenName'] in window:
             field.append(window[e['UserScreenName']])
             windowed += 1
