@@ -14,7 +14,16 @@ Measured against atcoder.jp's own numbers (`abench.py`):
 | step | result |
 |---|---|
 | rating chain (`g`, `f(k)`, `mapRating`) | 265/265 real transitions, max error **0.5** (rounding), bias 0.00 |
-| performance from rank | **MAE 10.0**, 85.5% within ±1, 43% exact (agc071, 282 rated participants) |
+| performance, exact seed (agc071) | **MAE 10.0**, 85.5% within ±1, 43% exact, 282 rated |
+| performance, cheap seed (agc040) | MAE 19.96, bias +6.4, 69% within ±10, 1849 rated |
+| performance, cheap seed (arc180) | MAE 46.24, bias +46.2, p90 75, 4888 rated |
+
+The cheap seed (`atlib/field.py`, ~60 neighbouring `results/json` calls instead of
+one history fetch per participant) is measurably worse than exact histories, and
+the gap grows with how many ABC rounds sit in the window: ABC performances are
+capped at 2400, so a 3500-rated player's APerf comes out too low and the whole
+field looks weaker (that is the +46 bias on arc180). Use cached exact histories
+when you have them.
 
 Two definitions decide everything for the performance step, and both were found
 empirically:
