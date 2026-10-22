@@ -13,10 +13,16 @@ Measured against atcoder.jp's own numbers (`abench.py`):
 
 | step | result |
 |---|---|
-| rating chain (`g`, `f(k)`, `mapRating`) | 265/265 real transitions, max error **0.5** (rounding), bias 0.00 |
+| rating chain (`g`, `f(k)`, `mapRating`) | **294,838** real transitions (4,888 users over their whole histories): MAE **0.25**, bias 0.00, 100% within ±1, 100% within 0.5 |
 | performance, exact seed (agc071) | **MAE 10.0**, 85.5% within ±1, 43% exact, 282 rated |
 | performance, cheap seed (agc040) | MAE 19.96, bias +6.4, 69% within ±10, 1849 rated |
 | performance, cheap seed (arc180) | MAE 46.24, bias +46.2, p90 75, 4888 rated |
+
+(`abench.py --contest arc180 --chain` reproduces the chain for every participant
+of the contest: 294,838 transitions, nothing outside ±0.5. Its performance line
+in the same run is not meaningful — the field there was only partly cached, so
+uncached participants fell back to the seed and the +88 bias measures the
+missing histories, not the formula.)
 
 The cheap seed (`atlib/field.py`, ~60 neighbouring `results/json` calls instead of
 one history fetch per participant) is measurably worse than exact histories, and
