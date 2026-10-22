@@ -1,0 +1,5 @@
+cache/
+out/*.json
+out/*.csv
+out/*.html
+__pycache__/

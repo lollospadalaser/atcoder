@@ -1,0 +1,88 @@
+# AtCoder rating toolbox
+
+Same idea as the Codeforces toolbox next door, but built on AtCoder's **published**
+formulas, so predictions are reproducible rather than approximated.
+
+The authoritative source is *AtCoder Rating System ver. 1.00* (2016), which
+AtCoder itself links. It is reproduced in `atlib/formula.py`, including the two
+parts everyone gets wrong: the `g(x)=2^(x/800)` transform and `mapRating`.
+
+## What is verified, and how well
+
+Measured against atcoder.jp's own numbers (`abench.py`):
+
+| step | result |
+|---|---|
+| rating chain (`g`, `f(k)`, `mapRating`) | 265/265 real transitions, max error **0.5** (rounding), bias 0.00 |
+| performance from rank | **MAE 10.0**, 85.5% within ±1, 43% exact (agc071, 282 rated participants) |
+
+Two definitions decide everything for the performance step, and both were found
+empirically:
+
+1. **The seed is built only from participants rated in that contest** — using all
+   1654 participants instead of the 282 rated ones gives MAE 191 instead of 10.
+2. **The rank is the mean tied place inside that same rated set.**
+
+`RPerf = min(Perf, RATEDBOUND + 400)`, i.e. the rated range's upper end + 401:
+ABC 2400, ARC 3200, ARC-- 2800, AGC uncapped. Taking it from `rate_change`
+instead of hardcoding a table keeps old contests right.
+
+## Commands
+
+```bash
+prefetch.py abc350                 # warm the history cache for a contest field
+abench.py --contest agc071         # verify performance against the official numbers
+abench.py --contest arc180 --chain # also verify the rating chain
+
+apredict.py --contest abc350 --rank 1200     # performance + new rating
+apredict.py --contest abc350 --perf 1850
+apredict.py --contest abc350 --target 1900   # what rank/performance you need
+
+ahistory.py --user lollospadalaser --csv out/history.csv --html out/history.html
+asuggest.py --rating 1800 --count 10         # unsolved problems at your level
+apick.py --user lollospadalaser --count 3    # random unsolved ABC/ARC/AGC
+
+fit_conversion.py                            # AtCoder -> CF map from real users
+eval_conversion.py                           # score it with cross-validation
+amerge.py --cf-user X --ac-user Y            # merged rating
+```
+
+`apredict.py` needs the contest's participant histories. It says how much of the
+seed is exact; `prefetch.py` makes it 100%.
+
+## Rate limits (learned the hard way)
+
+* AtCoder **403s the IP** if you hammer `/users/<u>/history/json` with
+  concurrency. One request at a time, ~1/s, browser UA. A block lasts tens of
+  minutes; `atlib/api.py` enforces `MIN_INTERVAL` and aborts on 403 rather than
+  digging deeper.
+* Codeforces `user.info` fails a whole batch if one handle does not exist, so
+  `fit_conversion.py` bisects on failure — and must stay at ~1 request / 2 s or
+  Codeforces 403s as well.
+
+## The AtCoder -> Codeforces conversion
+
+There is no official conversion. The one linked from Codeforces blog 93069
+(`silverfoxxxy.github.io/rating-converter`) is offline, but its source survives
+in `SilverFoxxxy/SilverFoxxxy.github.io/converter.js` and it is only a
+two-point straight line:
+
+```
+x1=0, x2=3900 (AtCoder)   y1=-940, y2=4215 (Codeforces)
+CF = 0.7565 * AC + 711
+```
+
+`fit_conversion.py` fits a monotone (isotonic) map on users present on both
+sites instead, and `eval_conversion.py` scores that line, a least-squares line
+and the isotonic fit with 5-fold cross-validation on held-out users. Whatever
+wins is what `amerge.py` ships, always labelled as a regression.
+
+Merged-rating recipe (`amerge.py`): convert each AtCoder performance to a
+CF-equivalent performance, then apply Codeforces' own `delta = (perf - rating)/2`
+to the running CF rating, with real CF contests applied at their official delta.
+
+## Cache
+
+Everything under `cache/`, one file per request, atomic writes, corrupt entries
+read as misses, history cached forever. `out/` holds generated artefacts and the
+conversion map.
