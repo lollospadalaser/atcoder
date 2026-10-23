@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
-"""Pick a random ABC / ARC / AGC you have never solved a problem in.
+"""Pick a random ABC / ARC / AGC you have never touched.
 
 Eligible = rated (rate_change != '-'), type in abc/arc/agc, started on/after
---since, and zero accepted submissions from you in it. Results are drawn from a
-persisted pool, so the contest list is fetched once and refreshed daily.
+--since, and NO submissions at all from you in it (not merely no AC: an
+attempted contest is not a clean virtual either). --allow-attempts falls back to
+the old "no accepted solution" rule.
 
-    apick.py --user lollospadalaser [--type abc,arc,agc] [--since 2019-01-01]
-             [--count 1] [--exclude abc350,abc351]
+    apick.py [--type abc,arc,agc] [--since 2019-01-01] [--count 1]
+             [--exclude abc350,abc351] [--fit-rating] [--allow-attempts]
 """
 import argparse
 import datetime as dt
@@ -17,7 +18,7 @@ import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
-from atlib import api  # noqa: E402
+from atlib import api, ranges  # noqa: E402
 
 STATE = os.path.join(HERE, 'out', 'pick_state.json')
 DAY = 24 * 3600
@@ -28,16 +29,20 @@ def epoch(date_str):
         tzinfo=dt.timezone.utc).timestamp())
 
 
-def solved_contests(user, refresh=False):
-    key = f'subs__{user.lower()}__solved'
-    cached = api._read(api._path(key))
-    if cached and not refresh and (dt.datetime.now().timestamp() - os.path.getmtime(api._path(key))) < DAY:
-        return set(cached)
+def touched_contests(user, refresh=False):
+    """(contest ids with any submission, contest ids with an AC)."""
+    key = f'subs__{user.lower()}__touched'
+    path = api._path(key)
+    cached = api._read(path)
+    if cached and not refresh and (dt.datetime.now().timestamp() - os.path.getmtime(path)) < DAY:
+        return set(cached['any']), set(cached['ac'])
     subs = api.submissions(user)
-    out = sorted({s['problem_id'].split('_')[0] for s in subs
-                  if s.get('result') == 'AC'})
-    api._write(api._path(key), out)
-    return set(out)
+    any_c = sorted({s.get('contest_id') or s['problem_id'].rsplit('_', 1)[0]
+                    for s in subs})
+    ac = sorted({(s.get('contest_id') or s['problem_id'].rsplit('_', 1)[0])
+                 for s in subs if s.get('result') == 'AC'})
+    api._write(path, {'any': any_c, 'ac': ac})
+    return set(any_c), set(ac)
 
 
 def main():
@@ -48,6 +53,10 @@ def main():
     ap.add_argument('--count', type=int, default=1)
     ap.add_argument('--exclude', default='')
     ap.add_argument('--refresh', action='store_true')
+    ap.add_argument('--allow-attempts', action='store_true',
+                    help='include contests you tried but never solved')
+    ap.add_argument('--fit-rating', action='store_true',
+                    help='only contests whose rated range includes your rating')
     args = ap.parse_args()
 
     kinds = {k.strip().lower() for k in args.type.split(',') if k.strip()}
@@ -55,7 +64,16 @@ def main():
     exclude = {c.strip() for c in args.exclude.split(',') if c.strip()}
 
     contests = api.contests(refresh=args.refresh)
-    solved = solved_contests(args.user, refresh=args.refresh)
+    touched_any, touched_ac = touched_contests(args.user, refresh=args.refresh)
+    skip = touched_ac if args.allow_attempts else touched_any
+
+    base = None
+    if args.fit_rating:
+        state = api._read(os.path.join(HERE, 'out', 'virtual_state.json'))
+        base = (state or {}).get('final_rating')
+        if base is None:
+            sys.exit('--fit-rating needs out/virtual_state.json: run avirtual.py --all')
+        print(f'fit-rating: considering only rounds rated for {base:.0f}')
 
     pool = []
     for c in contests:
@@ -67,15 +85,21 @@ def main():
             continue
         if c['start_epoch_second'] < since:
             continue
-        if cid in solved or cid in exclude:
+        if cid in skip or cid in exclude:
             continue
+        if base is not None:
+            rr = ranges.parse_rate_change(c.get('rate_change'))
+            if not ranges.is_rated_for(base, rr):
+                continue
         pool.append(cid)
 
     if not pool:
         sys.exit('no eligible contest')
     picks = random.sample(pool, min(args.count, len(pool)))
-    print(f'pool: {len(pool)} eligible contests '
-          f'({", ".join(f"{k}:{sum(1 for c in pool if c.startswith(k))}" for k in sorted(kinds))})')
+    print(f'pool: {len(pool)} untouched contests '
+          f'({", ".join(f"{k}:{sum(1 for c in pool if c.startswith(k))}" for k in sorted(kinds))})'
+          f' | excluded: {len(touched_any)} touched'
+          + (f' ({len(touched_any - touched_ac)} attempted without AC)' if not args.allow_attempts else ''))
     for cid in picks:
         meta = next(c for c in contests if c['id'] == cid)
         date = dt.datetime.fromtimestamp(meta['start_epoch_second'],
