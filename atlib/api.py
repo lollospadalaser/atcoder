@@ -138,10 +138,22 @@ def contest_meta(cid):
 # --------------------------------------------------------------------------- #
 # AtCoder itself
 # --------------------------------------------------------------------------- #
+_RESULTS_MEMO = {}
+
+
 def results(cid, ttl=None):
-    """Full field of a finished contest (public, no login)."""
-    return get_json(f'https://atcoder.jp/contests/{cid}/results/json',
+    """Full field of a finished contest (public, no login).
+
+    Memoised in-process: building a seed reads 150 neighbouring contests, and a
+    multi-contest run would otherwise re-parse the same multi-megabyte files
+    dozens of times (measured: ~15 GB of JSON parsing for a 25-contest run).
+    """
+    if cid in _RESULTS_MEMO:
+        return _RESULTS_MEMO[cid]
+    data = get_json(f'https://atcoder.jp/contests/{cid}/results/json',
                     f'results__{cid}', ttl=ttl)
+    _RESULTS_MEMO[cid] = data
+    return data
 
 
 def history(user, ttl=6 * 3600):

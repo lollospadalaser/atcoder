@@ -162,6 +162,18 @@ def main():
         prev = rating
     print(f'\nfinal simulated rating: {ratings[-1]:.0f} after {len(rows)} contests')
 
+    # persisted so asuggest.py can default to the virtual rating
+    import time as _time
+    state_path = os.path.join(args.outdir, 'virtual_state.json')
+    os.makedirs(args.outdir, exist_ok=True)
+    with open(state_path, 'w') as fh:
+        json.dump({'user': args.user, 'updated': int(_time.time()),
+                   'final_rating': round(ratings[-1], 1),
+                   'contests': [{'contest': r['contest'], 'date': r['date'],
+                                 'perf': round(r['perf'], 1), 'rating': round(v, 1)}
+                                for r, v in zip(rows, ratings)]}, fh, indent=1)
+    print(f'state: {state_path}')
+
     if not args.no_plots and rows:
         os.makedirs(args.outdir, exist_ok=True)
         perf_series = [{'date': r['date'], 'value': r['perf'], 'label': r['contest']}

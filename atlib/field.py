@@ -72,8 +72,23 @@ def perf_history(cid, k=150, include_self=False, progress=False):
     return out
 
 
-def aperf_map(cid, k=150, center=None, progress=False):
-    """APerf for every participant of `cid`."""
+def _seed_path(cid, k):
+    return os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                        'out', f'seed_{cid}_k{k}.json')
+
+
+def aperf_map(cid, k=150, center=None, progress=False, refresh=False):
+    """APerf for every participant of `cid`.
+
+    Cached in out/seed_<cid>_k<k>.json: a finished contest's window never
+    changes, so the seed is stable and recomputing it (150 filename reads plus
+    a histogram pass) on every run is pure waste.
+    """
+    path = _seed_path(cid, k)
+    if not refresh and os.path.exists(path):
+        cached = api._read(path)
+        if isinstance(cached, dict) and cached:
+            return cached
     if center is None:
         center = formula.center_for(None)
         center = {'agc': 1200.0, 'arc': 1000.0, 'abc': 800.0}.get(series_of(cid), 800.0)
@@ -91,4 +106,11 @@ def aperf_map(cid, k=150, center=None, progress=False):
         num = sum((formula.DECAY ** i) * p for i, p in enumerate(perfs))
         den = sum(formula.DECAY ** i for i in range(len(perfs)))
         out[e['UserScreenName']] = num / den
+    try:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        tmp = path + '.tmp'
+        api._write(tmp, out)
+        os.replace(tmp, path)
+    except Exception:
+        pass
     return out
