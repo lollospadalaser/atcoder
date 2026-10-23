@@ -98,6 +98,8 @@ def main():
     ap.add_argument('--all', action='store_true')
     ap.add_argument('--csv')
     ap.add_argument('--outdir', default=os.path.join(HERE, 'out'))
+    ap.add_argument('--force', action='store_true',
+                    help='recompute every contest (default: reuse out/virtual_state.json)')
     ap.add_argument('--no-plots', action='store_true')
     args = ap.parse_args()
 
@@ -109,8 +111,26 @@ def main():
     else:
         sys.exit('pass --contest <id> or --all')
 
+    # incremental: a finished contest's virtual standings never change, so reuse
+    state_path = os.path.join(args.outdir, 'virtual_state.json')
+    prev_state = api._read(state_path) if os.path.exists(state_path) else None
+    prev = {}
+    if prev_state and not args.force and prev_state.get('user') == args.user:
+        prev = {c['contest']: c for c in (prev_state.get('contests') or [])}
+
     rows = []
+    reused = 0
     for cid in only:
+        if cid in prev:
+            r = dict(prev[cid])
+            if r.get('perf') is not None and r.get('rank') is not None:
+                rows.append({'contest': cid, 'date': r.get('date'),
+                             'score': r.get('score', 0), 'elapsed': r.get('elapsed', 0),
+                             'rank_virtual': r.get('rank_virtual'),
+                             'rank': r.get('rank'), 'rated': r.get('rated', 0),
+                             'perf': r['perf'], 'rperf': r.get('rperf', r['perf'])})
+                reused += 1
+                continue
         try:
             mine = my_virtual_row(cid, args.user)
         except session.SessionError as exc:
@@ -143,6 +163,9 @@ def main():
                      'elapsed': mine['elapsed'] / 1e9, 'rank_virtual': mine['rank_virtual'],
                      'rank': place['rank'], 'rated': place['rated'],
                      'perf': perf, 'rperf': rperf})
+        if reused:
+            print(f'  ({reused} contests reused from {os.path.basename(state_path)})', flush=True)
+            reused = 0
 
     if not rows:
         sys.exit('nothing to compute')
@@ -157,7 +180,10 @@ def main():
     prev = None
     for r, rating in zip(rows, ratings):
         delta = '' if prev is None else f'{rating - prev:+.0f}'
-        print(f'{r["contest"]:<10}{r["score"]:>7.0f}{r["rank"]:>8.0f}{r["rated"]:>9}'
+        score = f'{r["score"]:>7.0f}' if r.get('score') is not None else ' ' * 7
+        rank = f'{r["rank"]:>8.0f}' if r.get('rank') is not None else ' ' * 8
+        rated_n = f'{r["rated"]:>9}' if r.get('rated') is not None else ' ' * 9
+        print(f'{r["contest"]:<10}{score}{rank}{rated_n}'
               f'{r["perf"]:>7.0f}{rating:>8.0f}{delta:>7}')
         prev = rating
     print(f'\nfinal simulated rating: {ratings[-1]:.0f} after {len(rows)} contests')
@@ -170,6 +196,10 @@ def main():
         json.dump({'user': args.user, 'updated': int(_time.time()),
                    'final_rating': round(ratings[-1], 1),
                    'contests': [{'contest': r['contest'], 'date': r['date'],
+                                 'score': r.get('score'), 'elapsed': r.get('elapsed'),
+                                 'rank_virtual': r.get('rank_virtual'),
+                                 'rank': r.get('rank'), 'rated': r.get('rated'),
+                                 'rperf': round(r.get('rperf', r['perf']), 1),
                                  'perf': round(r['perf'], 1), 'rating': round(v, 1)}
                                 for r, v in zip(rows, ratings)]}, fh, indent=1)
     print(f'state: {state_path}')
