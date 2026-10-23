@@ -28,7 +28,7 @@ import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
-from atlib import api, field as fieldmod, formula, ranges, session  # noqa: E402
+from atlib import api, field as fieldmod, formula, plotting, ranges, session  # noqa: E402
 
 K_WINDOW = 150
 
@@ -97,6 +97,8 @@ def main():
     ap.add_argument('--contest')
     ap.add_argument('--all', action='store_true')
     ap.add_argument('--csv')
+    ap.add_argument('--outdir', default=os.path.join(HERE, 'out'))
+    ap.add_argument('--no-plots', action='store_true')
     args = ap.parse_args()
 
     if args.contest:
@@ -136,7 +138,8 @@ def main():
         rr = ranges.parse_rate_change(meta.get('rate_change'))
         cap = ranges.perf_cap(cid, rr)
         rperf = perf if cap is None else min(perf, cap)
-        rows.append({'contest': cid, 'score': mine['score'] / 100.0,  # centipoints
+        rows.append({'contest': cid, 'date': meta.get('start_epoch_second'),
+                     'score': mine['score'] / 100.0,  # centipoints
                      'elapsed': mine['elapsed'] / 1e9, 'rank_virtual': mine['rank_virtual'],
                      'rank': place['rank'], 'rated': place['rated'],
                      'perf': perf, 'rperf': rperf})
@@ -158,6 +161,32 @@ def main():
               f'{r["perf"]:>7.0f}{rating:>8.0f}{delta:>7}')
         prev = rating
     print(f'\nfinal simulated rating: {ratings[-1]:.0f} after {len(rows)} contests')
+
+    if not args.no_plots and rows:
+        os.makedirs(args.outdir, exist_ok=True)
+        perf_series = [{'date': r['date'], 'value': r['perf'], 'label': r['contest']}
+                       for r in rows]
+        rating_series = [{'date': r['date'], 'value': v, 'label': r['contest']}
+                         for r, v in zip(rows, ratings)]
+        made = []
+        for series, name, title, ylabel in (
+                (perf_series, 'virtual_performance.png',
+                 'AtCoder performance over virtual contests', 'performance'),
+                (rating_series, 'virtual_rating.png',
+                 'Simulated AtCoder rating', 'rating')):
+            path = os.path.join(args.outdir, name)
+            if plotting.series_png(series, path, title, ylabel):
+                made.append(path)
+        html_path = plotting.report_html(
+            [('performance per virtual contest', perf_series),
+             ('simulated rating', rating_series)],
+            os.path.join(args.outdir, 'virtual_history.html'),
+            f'{args.user} - AtCoder virtual rating',
+            note=('Ratings come from the official formulas; the rank is this '
+                  'virtual run inserted into the contest\'s real field.'))
+        made.append(html_path)
+        for path in made:
+            print(f'plot: {path}')
 
     if args.csv:
         os.makedirs(os.path.dirname(os.path.abspath(args.csv)), exist_ok=True)
