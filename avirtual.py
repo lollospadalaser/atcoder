@@ -98,6 +98,9 @@ def main():
     ap.add_argument('--all', action='store_true')
     ap.add_argument('--csv')
     ap.add_argument('--outdir', default=os.path.join(HERE, 'out'))
+    ap.add_argument('--since', default=None,
+                    help='YYYY-MM-DD: only contests starting on/after it (the '
+                         'chain then starts at the first one kept)')
     ap.add_argument('--force', action='store_true',
                     help='recompute every contest (default: reuse out/virtual_state.json)')
     ap.add_argument('--no-plots', action='store_true')
@@ -107,7 +110,17 @@ def main():
         only = [args.contest]
     elif args.all:
         only = contests_with_submissions(args.user)
-        print(f'{len(only)} contests with submissions')
+        if args.since:
+            import datetime as _dt
+            since_ts = int(_dt.datetime.strptime(args.since, '%Y-%m-%d')
+                           .replace(tzinfo=_dt.timezone.utc).timestamp())
+            starts = {c['id']: c['start_epoch_second'] for c in api.contests()}
+            before = len(only)
+            only = [c for c in only if starts.get(c, 0) >= since_ts]
+            print(f'{len(only)} contests with submissions since {args.since} '
+                  f'({before - len(only)} earlier ones excluded)')
+        else:
+            print(f'{len(only)} contests with submissions')
     else:
         sys.exit('pass --contest <id> or --all')
 
@@ -190,7 +203,11 @@ def main():
 
     # persisted so asuggest.py can default to the virtual rating
     import time as _time
-    state_path = os.path.join(args.outdir, 'virtual_state.json')
+    # a filtered run must not overwrite the canonical full-career state that
+    # asuggest.py reads by default
+    fname = ('virtual_state.json' if not args.since
+             else f'virtual_state_since_{args.since}.json')
+    state_path = os.path.join(args.outdir, fname)
     os.makedirs(args.outdir, exist_ok=True)
     with open(state_path, 'w') as fh:
         json.dump({'user': args.user, 'updated': int(_time.time()),
