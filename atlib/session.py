@@ -68,6 +68,21 @@ def get_json(path, key, ttl=None):
     return body
 
 
+def get_json_nocache(path, timeout=60):
+    """Authenticated GET that is NOT cached on disk (for big one-shot scans)."""
+    url = path if path.startswith('http') else 'https://atcoder.jp' + path
+    headers = dict(UA)
+    headers['Cookie'] = cookie_header()
+    req = urllib.request.Request(url, headers=headers)
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            return json.loads(resp.read().decode('utf-8'))
+    except urllib.error.HTTPError as exc:
+        if exc.code in (301, 302, 403):
+            raise SessionError(f'{url}: HTTP {exc.code} - session expired') from None
+        raise
+
+
 def standings(cid):
     """Real standings of a finished contest (rank, score, elapsed per user)."""
     return get_json(f'/contests/{cid}/standings/json', f'standings__{cid}')

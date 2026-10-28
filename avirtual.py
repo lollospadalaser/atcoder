@@ -22,6 +22,7 @@ Needs a live AtCoder session: run tools/session_refresh.py first (see README).
 """
 import argparse
 import bisect
+import collections
 import json
 import os
 import sys
@@ -36,6 +37,124 @@ K_WINDOW = 150
 def center_for(cid):
     return {'agc': 1200.0, 'arc': 1000.0, 'abc': 800.0}.get(
         ranges.contest_kind(cid), 800.0)
+
+
+DISCOVERY = os.path.join(HERE, 'out', 'discovery.json')
+SERIES = ('abc', 'arc', 'agc')
+PRACTICE_SLACK = 2.5 * 3600   # a contest is <= 2h; more than this = separate sessions
+
+
+def discover(user, since_ts=None, refresh=False, progress=True):
+    """Which contests have a virtual run of yours?
+
+    kenkoooo's submission feed is the usual source, but it lags: abc215 was not
+    indexed at all while AtCoder already listed the run (rank 132). So the
+    authoritative check is each contest's virtual standings. A scan of every
+    ABC/ARC/AGC since 2019 is ~660 requests at ~1/s, and the verdict per contest
+    is cached forever in out/discovery.json, so later runs only check new ones.
+    """
+    state = api._read(DISCOVERY) or {}
+    if state.get('user') != user:
+        state = {'user': user, 'checked': {}}
+    checked = state['checked']
+
+    # contests we have already computed ARE virtual runs: no need to ask again
+    known = set()
+    for name in os.listdir(os.path.dirname(DISCOVERY) or '.') if os.path.isdir(
+            os.path.dirname(DISCOVERY) or '.') else []:
+        if name.startswith('virtual_state') and name.endswith('.json') \
+                and 'practice' not in name:
+            data = api._read(os.path.join(os.path.dirname(DISCOVERY), name)) or {}
+            known |= {c['contest'] for c in (data.get('contests') or []) if c.get('contest')}
+    seeded = 0
+    for cid in known:
+        if cid not in checked:
+            checked[cid] = {'v': True, 'src': 'already computed'}
+            seeded += 1
+
+    # high-yield first: contests where kenkoooo already sees submissions from us
+    # (that mirror lags, so it is a hint for ORDER, never the source of truth)
+    hinted = set()
+    try:
+        hinted = {s['contest_id'] for s in api.submissions(user)}
+    except Exception:
+        pass
+
+    contests = [c for c in api.contests()
+                if c['id'].startswith(SERIES)
+                and c.get('rate_change') not in (None, '-')
+                and (since_ts is None or c['start_epoch_second'] >= since_ts)]
+    contests.sort(key=lambda c: c['start_epoch_second'])
+    todo = [c['id'] for c in contests if refresh or c['id'] not in checked]
+    todo.sort(key=lambda cid: (cid not in hinted, cid))     # hits first
+    if progress:
+        print(f'discovery: {len(contests)} in range | {len(checked)} already known '
+              f'({seeded} seeded from computed runs, '
+              f'{sum(1 for c in todo if c in hinted)} hinted) | '
+              f'{len(todo)} to check', flush=True)
+    for n, cid in enumerate(todo, 1):
+        try:
+            data = session.get_json_nocache(f'/contests/{cid}/standings/virtual/json')
+            mine = any((x.get('UserScreenName') or '').lower() == user.lower()
+                       for x in (data.get('StandingsData') or []))
+            checked[cid] = {'v': mine}
+        except session.SessionError:
+            raise
+        except Exception:
+            checked[cid] = {'v': False, 'unavailable': True}
+        if progress and (n % 25 == 0 or n == len(todo)):
+            hits = sum(1 for v in checked.values() if v.get('v'))
+            print(f'  checked {n}/{len(todo)}  ({hits} virtual runs found)', flush=True)
+        if n % 25 == 0:
+            os.makedirs(os.path.dirname(DISCOVERY), exist_ok=True)
+            api._write(DISCOVERY, state)
+    os.makedirs(os.path.dirname(DISCOVERY), exist_ok=True)
+    api._write(DISCOVERY, state)
+    found = sorted((cid for cid, v in checked.items() if v.get('v')),
+                   key=lambda c: next((x['start_epoch_second'] for x in contests
+                                       if x['id'] == c), 0))
+    return found
+
+
+def practice_run(cid, user):
+    """Reconstruct a contest run from practice submissions, or explain why not.
+
+    AtCoder records no virtual standings for a practice session, so the run is
+    rebuilt from the submissions themselves: first submission = start, each
+    solved problem counts its points, elapsed = time of the last accepted one
+    (+5 min per wrong attempt on it, like AtCoder's standings). Anything spread
+    over more than PRACTICE_SLACK is refused - that is several sittings, and a
+    single 'elapsed' would be fiction.
+    """
+    subs = [s for s in api.submissions(user) if s.get('contest_id') == cid]
+    if not subs:
+        return None, 'no submissions'
+    subs.sort(key=lambda s: s['epoch_second'])
+    span = subs[-1]['epoch_second'] - subs[0]['epoch_second']
+    if span > PRACTICE_SLACK:
+        return None, f'spread over {span/3600:.1f}h - separate sessions, not one run'
+    first_ac = {}
+    wrong = collections.Counter()
+    for s in subs:
+        pid = s['problem_id']
+        if s.get('result') == 'AC':
+            if pid not in first_ac:
+                first_ac[pid] = s
+        else:
+            wrong[pid] += 1
+    if not first_ac:
+        return None, 'nothing accepted'
+    score = 0.0
+    last = 0
+    for pid, s in first_ac.items():
+        pts = s.get('point') or 0
+        score += pts
+        elapsed = s['epoch_second'] - subs[0]['epoch_second'] + 300 * wrong[pid]
+        last = max(last, elapsed)
+    return {'score': round(score * 100),          # centipoints, like AtCoder
+            'elapsed': int(last) * 10**9,         # nanoseconds, like AtCoder
+            'accepted': len(first_ac), 'count': len(subs),
+            'rank_virtual': None}, 'practice'
 
 
 def my_virtual_row(cid, user):
@@ -98,6 +217,12 @@ def main():
     ap.add_argument('--all', action='store_true')
     ap.add_argument('--csv')
     ap.add_argument('--outdir', default=os.path.join(HERE, 'out'))
+    ap.add_argument('--discover', action='store_true',
+                    help='find your virtual runs by scanning the contests themselves '
+                         '(authoritative; kenkoooo lags) - ~1 request per contest, cached')
+    ap.add_argument('--include-practice', action='store_true',
+                    help='also reconstruct contests you solved in practice mode '
+                         '(no virtual run recorded) from your submissions')
     ap.add_argument('--since', default=None,
                     help='YYYY-MM-DD: only contests starting on/after it (the '
                          'chain then starts at the first one kept)')
@@ -109,7 +234,19 @@ def main():
     if args.contest:
         only = [args.contest]
     elif args.all:
-        only = contests_with_submissions(args.user)
+        if args.discover or not os.environ.get('AT_FROM_SUBMISSIONS'):
+            since_ts = None
+            if args.since:
+                import datetime as _dt
+                since_ts = int(_dt.datetime.strptime(args.since, '%Y-%m-%d')
+                               .replace(tzinfo=_dt.timezone.utc).timestamp())
+            only = discover(args.user, since_ts=since_ts, refresh=False)
+            print(f'{len(only)} virtual contests found by scanning')
+            if args.since:
+                only = [c for c in only if next(
+                    (x['start_epoch_second'] for x in api.contests() if x['id'] == c), 0) >= since_ts]
+        else:
+            only = contests_with_submissions(args.user)
         if args.since:
             import datetime as _dt
             since_ts = int(_dt.datetime.strptime(args.since, '%Y-%m-%d')
@@ -149,11 +286,19 @@ def main():
         except session.SessionError as exc:
             sys.exit(str(exc))
         except Exception as exc:                 # 404: no virtual standings for it
-            print(f'{cid}: skipped ({str(exc)[:60]})')
-            continue
+            mine = None
+            if not args.include_practice:
+                print(f'{cid}: skipped ({str(exc)[:60]})')
+                continue
         if not mine:
-            print(f'{cid}: no virtual participation found, skipped')
-            continue
+            if not args.include_practice:
+                print(f'{cid}: no virtual participation found, skipped')
+                continue
+            mine, why = practice_run(cid, args.user)
+            if not mine:
+                print(f'{cid}: practice run not usable ({why})')
+                continue
+            print(f'{cid}: reconstructed from practice submissions ({why})')
         try:
             place = place_in_real_field(cid, mine['score'], mine['elapsed'])
         except Exception as exc:
@@ -205,8 +350,12 @@ def main():
     import time as _time
     # a filtered run must not overwrite the canonical full-career state that
     # asuggest.py reads by default
-    fname = ('virtual_state.json' if not args.since
-             else f'virtual_state_since_{args.since}.json')
+    if args.include_practice:
+        fname = 'virtual_state_practice.json'
+    elif args.since:
+        fname = f'virtual_state_since_{args.since}.json'
+    else:
+        fname = 'virtual_state.json'
     state_path = os.path.join(args.outdir, fname)
     os.makedirs(args.outdir, exist_ok=True)
     with open(state_path, 'w') as fh:
