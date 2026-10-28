@@ -179,6 +179,7 @@ def practice_run(cid, user):
     return {'score': round(score * 100),          # centipoints, like AtCoder
             'elapsed': int(last) * 10**9,         # nanoseconds, like AtCoder
             'accepted': len(first_ac), 'count': len(subs),
+            'start_ts': subs[0]['epoch_second'],
             'rank_virtual': None}, 'practice'
 
 
@@ -286,29 +287,14 @@ def main():
         only = [args.contest]
     elif args.all:
         if args.discover or not os.environ.get('AT_FROM_SUBMISSIONS'):
-            since_ts = None
-            if args.since:
-                import datetime as _dt
-                since_ts = int(_dt.datetime.strptime(args.since, '%Y-%m-%d')
-                               .replace(tzinfo=_dt.timezone.utc).timestamp())
-            only = discover(args.user, since_ts=since_ts, refresh=False)
+            # no date filter here: --since refers to when YOU ran the contest,
+            # so an old round run today must still be discovered
+            only = discover(args.user, since_ts=None, refresh=False)
             print(f'{len(only)} virtual contests found by scanning')
-            if args.since:
-                only = [c for c in only if next(
-                    (x['start_epoch_second'] for x in api.contests() if x['id'] == c), 0) >= since_ts]
         else:
             only = contests_with_submissions(args.user)
-        if args.since:
-            import datetime as _dt
-            since_ts = int(_dt.datetime.strptime(args.since, '%Y-%m-%d')
-                           .replace(tzinfo=_dt.timezone.utc).timestamp())
-            starts = {c['id']: c['start_epoch_second'] for c in api.contests()}
-            before = len(only)
-            only = [c for c in only if starts.get(c, 0) >= since_ts]
-            print(f'{len(only)} contests with submissions since {args.since} '
-                  f'({before - len(only)} earlier ones excluded)')
-        else:
-            print(f'{len(only)} contests with submissions')
+        # --since is applied later, on the participation date of each run
+        print(f'{len(only)} contests with submissions')
     else:
         sys.exit('pass --contest <id> or --all')
 
@@ -412,10 +398,21 @@ def main():
     perfs[0] = (perfs[0] - center_for(first_cid)) * 1.5 + center_for(first_cid)
     ratings = formula.rating_after(perfs)
 
+    # --since only narrows what is SHOWN: the chain itself is always the full
+    # career, otherwise a window would report a made-up rating (as if your
+    # earlier runs had not happened)
+    shown = list(zip(rows, ratings))
+    if args.since:
+        import datetime as _dt
+        cut = int(_dt.datetime.strptime(args.since, '%Y-%m-%d')
+                  .replace(tzinfo=_dt.timezone.utc).timestamp())
+        shown = [(r, v) for r, v in shown if (r['run_ts'] or 0) >= cut]
+        print(f'since {args.since} (by participation date): showing {len(shown)} '
+              f'of {len(rows)} runs; the chain still covers all of them')
     print(f'{"contest":<10}{"ran":<11}{"score":>7}{"rank":>8}{"of rated":>9}'
           f'{"perf":>7}{"rating":>8}{"delta":>7}')
     prev = None
-    for r, rating in zip(rows, ratings):
+    for r, rating in shown:
         delta = '' if prev is None else f'{rating - prev:+.0f}'
         score = f'{r["score"]:>7.0f}' if r.get('score') is not None else ' ' * 7
         rank = f'{r["rank"]:>8.0f}' if r.get('rank') is not None else ' ' * 8
@@ -434,10 +431,8 @@ def main():
     # asuggest.py reads by default
     if args.include_practice:
         fname = 'virtual_state_practice.json'
-    elif args.since:
-        fname = f'virtual_state_since_{args.since}.json'
     else:
-        fname = 'virtual_state.json'
+        fname = 'virtual_state.json'   # always the full career
     state_path = os.path.join(args.outdir, fname)
     os.makedirs(args.outdir, exist_ok=True)
     with open(state_path, 'w') as fh:
