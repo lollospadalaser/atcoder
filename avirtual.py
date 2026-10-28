@@ -40,6 +40,7 @@ def center_for(cid):
 
 
 DISCOVERY = os.path.join(HERE, 'out', 'discovery.json')
+RUN_TIMES = os.path.join(HERE, 'out', 'run_times.json')
 SERIES = ('abc', 'arc', 'agc')
 PRACTICE_SLACK = 2.5 * 3600   # a contest is <= 2h; more than this = separate sessions
 
@@ -65,7 +66,12 @@ def discover(user, since_ts=None, refresh=False, progress=True):
         if name.startswith('virtual_state') and name.endswith('.json') \
                 and 'practice' not in name:
             data = api._read(os.path.join(os.path.dirname(DISCOVERY), name)) or {}
-            known |= {c['contest'] for c in (data.get('contests') or []) if c.get('contest')}
+            # only trust runs that a discovery pass already verified against the
+            # site: a state built from kenkoooo/submissions can contain practice
+            # contests, and seeding those poisons every later run
+            if data.get('source') == 'discover':
+                known |= {c['contest'] for c in (data.get('contests') or [])
+                          if c.get('contest')}
     seeded = 0
     for cid in known:
         if cid not in checked:
@@ -155,6 +161,32 @@ def practice_run(cid, user):
             'elapsed': int(last) * 10**9,         # nanoseconds, like AtCoder
             'accepted': len(first_ac), 'count': len(subs),
             'rank_virtual': None}, 'practice'
+
+
+def run_time(cid, user, refresh=False):
+    """When the run actually happened (epoch), from the submissions table.
+
+    A virtual run of a 2021 contest done today must sit at today's position in
+    the rating chain: f(k) and the 0.9 weights depend on the order of the runs,
+    not on the original contest dates.
+    """
+    cache = api._read(RUN_TIMES) or {}
+    key = f'{user}:{cid}'
+    if not refresh and key in cache:
+        return cache[key]
+    try:
+        times = session.submission_times(cid, user)
+    except Exception:
+        times = []
+    if not times:
+        return None
+    import datetime as _dt
+    ts = int(_dt.datetime.strptime(times[0], '%Y-%m-%d %H:%M:%S')
+             .replace(tzinfo=_dt.timezone.utc).timestamp())
+    cache[key] = ts
+    os.makedirs(os.path.dirname(RUN_TIMES), exist_ok=True)
+    api._write(RUN_TIMES, cache)
+    return ts
 
 
 def my_virtual_row(cid, user):
@@ -317,6 +349,7 @@ def main():
         cap = ranges.perf_cap(cid, rr)
         rperf = perf if cap is None else min(perf, cap)
         rows.append({'contest': cid, 'date': meta.get('start_epoch_second'),
+                     'contest_date': meta.get('start_epoch_second'),
                      'score': mine['score'] / 100.0,  # centipoints
                      'elapsed': mine['elapsed'] / 1e9, 'rank_virtual': mine['rank_virtual'],
                      'rank': place['rank'], 'rated': place['rated'],
@@ -328,20 +361,37 @@ def main():
     if not rows:
         sys.exit('nothing to compute')
 
+    # order by when the run happened, not by the contest's original date
+    unknown = 0
+    for r in rows:
+        ts = run_time(r['contest'], args.user, refresh=args.force)
+        if ts is None:
+            ts = r.get('date')
+            unknown += 1
+        r['run_ts'] = ts
+    rows.sort(key=lambda r: r['run_ts'] or 0)
+    if unknown:
+        print(f'note: {unknown} runs without a submission timestamp '
+              f'(ordered by contest date)')
+
     # first contest: newcomer exaggeration, then the official chain
     perfs = [r['rperf'] for r in rows]
     first_cid = rows[0]['contest']
     perfs[0] = (perfs[0] - center_for(first_cid)) * 1.5 + center_for(first_cid)
     ratings = formula.rating_after(perfs)
 
-    print(f'{"contest":<10}{"score":>7}{"rank":>8}{"of rated":>9}{"perf":>7}{"rating":>8}{"delta":>7}')
+    print(f'{"contest":<10}{"ran":<11}{"score":>7}{"rank":>8}{"of rated":>9}'
+          f'{"perf":>7}{"rating":>8}{"delta":>7}')
     prev = None
     for r, rating in zip(rows, ratings):
         delta = '' if prev is None else f'{rating - prev:+.0f}'
         score = f'{r["score"]:>7.0f}' if r.get('score') is not None else ' ' * 7
         rank = f'{r["rank"]:>8.0f}' if r.get('rank') is not None else ' ' * 8
         rated_n = f'{r["rated"]:>9}' if r.get('rated') is not None else ' ' * 9
-        print(f'{r["contest"]:<10}{score}{rank}{rated_n}'
+        import datetime as _dt
+        ran = _dt.datetime.fromtimestamp(r['run_ts'], _dt.timezone.utc).strftime('%Y-%m-%d') \
+            if r.get('run_ts') else '-'
+        print(f'{r["contest"]:<10}{ran:<11}{score}{rank}{rated_n}'
               f'{r["perf"]:>7.0f}{rating:>8.0f}{delta:>7}')
         prev = rating
     print(f'\nfinal simulated rating: {ratings[-1]:.0f} after {len(rows)} contests')
@@ -359,9 +409,12 @@ def main():
     state_path = os.path.join(args.outdir, fname)
     os.makedirs(args.outdir, exist_ok=True)
     with open(state_path, 'w') as fh:
-        json.dump({'user': args.user, 'updated': int(_time.time()),
+        json.dump({'user': args.user, 'source': ('discover' if args.discover else
+                                                ('practice' if args.include_practice
+                                                 else 'submissions')),
+                   'updated': int(_time.time()),
                    'final_rating': round(ratings[-1], 1),
-                   'contests': [{'contest': r['contest'], 'date': r['date'],
+                   'contests': [{'contest': r['contest'], 'date': r.get('run_ts') or r['date'],
                                  'score': r.get('score'), 'elapsed': r.get('elapsed'),
                                  'rank_virtual': r.get('rank_virtual'),
                                  'rank': r.get('rank'), 'rated': r.get('rated'),

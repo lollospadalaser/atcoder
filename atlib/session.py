@@ -83,6 +83,30 @@ def get_json_nocache(path, timeout=60):
         raise
 
 
+def submission_times(cid, user, timeout=60):
+    """Timestamps of that user's submissions in a contest (virtual included).
+
+    The virtual standings carry no clock time (`Additional` is -1), so the run
+    date - the thing that matters for ordering a rating chain - comes from the
+    submissions table itself. Returns sorted 'YYYY-MM-DD HH:MM:SS' strings.
+    """
+    import re
+    url = (f'https://atcoder.jp/contests/{cid}/submissions'
+           f'?f.User={user}')
+    headers = dict(UA)
+    headers['Cookie'] = cookie_header()
+    req = urllib.request.Request(url, headers=headers)
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        html = resp.read().decode('utf-8', 'replace')
+    out = set()
+    for row in re.findall(r'<tr>(.*?)</tr>', html, re.S):
+        if f'/contests/{cid}/submissions/' in row and 'submission-details-link' in row:
+            t = re.search(r'(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2})', row)
+            if t:
+                out.add(t.group(1))
+    return sorted(out)
+
+
 def standings(cid):
     """Real standings of a finished contest (rank, score, elapsed per user)."""
     return get_json(f'/contests/{cid}/standings/json', f'standings__{cid}')
