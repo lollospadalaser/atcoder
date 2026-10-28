@@ -377,6 +377,19 @@ def main():
             print(f'  ({reused} contests reused from {os.path.basename(state_path)})', flush=True)
             reused = 0
 
+    # a single-contest run must not wipe the career: merge the new run into the
+    # contests already stored, then rebuild the chain over everything
+    if args.contest and prev:
+        have = {r['contest'] for r in rows}
+        for cid, r in prev.items():
+            if cid in have or r.get('perf') is None or r.get('rank') is None:
+                continue
+            rows.append({'contest': cid, 'date': r.get('date'),
+                         'contest_date': r.get('contest_date'),
+                         'score': r.get('score'), 'elapsed': r.get('elapsed'),
+                         'rank_virtual': r.get('rank_virtual'),
+                         'rank': r.get('rank'), 'rated': r.get('rated', 0),
+                         'perf': r['perf'], 'rperf': r.get('rperf', r['perf'])})
     if not rows:
         sys.exit('nothing to compute')
 
