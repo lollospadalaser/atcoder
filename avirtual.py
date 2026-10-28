@@ -450,12 +450,14 @@ def main():
                                 for r, v in zip(rows, ratings)]}, fh, indent=1)
     print(f'state: {state_path}')
 
-    if not args.no_plots and rows:
+    if not args.no_plots and shown:
         os.makedirs(args.outdir, exist_ok=True)
-        perf_series = [{'date': r['date'], 'value': r['perf'], 'label': r['contest']}
-                       for r in rows]
-        rating_series = [{'date': r['date'], 'value': v, 'label': r['contest']}
-                         for r, v in zip(rows, ratings)]
+        # plots follow the same view as the table: --since narrows them, and the
+        # x axis is when the run happened, not when the contest was held
+        perf_series = [{'date': r.get('run_ts') or r['date'], 'value': r['perf'],
+                        'label': r['contest']} for r, _ in shown]
+        rating_series = [{'date': r.get('run_ts') or r['date'], 'value': v,
+                          'label': r['contest']} for r, v in shown]
         made = []
         for series, name, title, ylabel in (
                 (perf_series, 'virtual_performance.png',
