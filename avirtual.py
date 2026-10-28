@@ -40,6 +40,7 @@ def center_for(cid):
 
 
 DISCOVERY = os.path.join(HERE, 'out', 'discovery.json')
+RECHECK_HOURS = 24      # how often a 'no' verdict may be revisited
 RUN_TIMES = os.path.join(HERE, 'out', 'run_times.json')
 SERIES = ('abc', 'arc', 'agc')
 PRACTICE_SLACK = 2.5 * 3600   # a contest is <= 2h; more than this = separate sessions
@@ -54,6 +55,7 @@ def discover(user, since_ts=None, refresh=False, progress=True):
     ABC/ARC/AGC since 2019 is ~660 requests at ~1/s, and the verdict per contest
     is cached forever in out/discovery.json, so later runs only check new ones.
     """
+    todo_note = set()
     state = api._read(DISCOVERY) or {}
     if state.get('user') != user:
         state = {'user': user, 'checked': {}}
@@ -91,19 +93,36 @@ def discover(user, since_ts=None, refresh=False, progress=True):
                 and c.get('rate_change') not in (None, '-')
                 and (since_ts is None or c['start_epoch_second'] >= since_ts)]
     contests.sort(key=lambda c: c['start_epoch_second'])
-    todo = [c['id'] for c in contests if refresh or c['id'] not in checked]
+    import time as _time
+    now = int(_time.time())
+    fresh_window = RECHECK_HOURS * 3600
+    todo = []
+    for c in contests:
+        cid = c['id']
+        rec = checked.get(cid)
+        if refresh or rec is None:
+            todo.append(cid)
+            continue
+        # a verdict of "no" is only as good as when it was taken: you can run a
+        # virtual contest TODAY on a 2021 contest. Re-check the plausible ones -
+        # those where kenkoooo (which lags by hours) now reports submissions -
+        # once per RECHECK_HOURS.
+        if (not rec.get('v') and cid in hinted
+                and now - rec.get('at', 0) > fresh_window):
+            todo.append(cid)
+            todo_note.add(cid)
     todo.sort(key=lambda cid: (cid not in hinted, cid))     # hits first
     if progress:
-        print(f'discovery: {len(contests)} in range | {len(checked)} already known '
-              f'({seeded} seeded from computed runs, '
-              f'{sum(1 for c in todo if c in hinted)} hinted) | '
-              f'{len(todo)} to check', flush=True)
+        print(f'discovery: {len(contests)} in range | {len(checked)} known '
+              f'({seeded} seeded) | {len(todo)} to check'
+              + (f' ({len(todo_note)} re-checks: new submissions seen by kenkoooo)'
+                 if todo_note else ''), flush=True)
     for n, cid in enumerate(todo, 1):
         try:
             data = session.get_json_nocache(f'/contests/{cid}/standings/virtual/json')
             mine = any((x.get('UserScreenName') or '').lower() == user.lower()
                        for x in (data.get('StandingsData') or []))
-            checked[cid] = {'v': mine}
+            checked[cid] = {'v': mine, 'at': int(_time.time())}
         except session.SessionError:
             raise
         except Exception:
