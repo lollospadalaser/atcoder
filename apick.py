@@ -6,8 +6,12 @@ Eligible = rated (rate_change != '-'), type in abc/arc/agc, started on/after
 attempted contest is not a clean virtual either). --allow-attempts falls back to
 the old "no accepted solution" rule.
 
+--first replaces the random draw with the EARLIEST eligible contest at/after
+--since (chronological catch-up); --count N then takes the N earliest.
+
     apick.py [--type abc,arc,agc] [--since 2019-01-01] [--count 1]
              [--exclude abc350,abc351] [--fit-rating] [--allow-attempts]
+             [--first]
 """
 import argparse
 import datetime as dt
@@ -57,6 +61,9 @@ def main():
                     help='include contests you tried but never solved')
     ap.add_argument('--fit-rating', action='store_true',
                     help='only contests whose rated range includes your rating')
+    ap.add_argument('--first', action='store_true',
+                    help='take the EARLIEST eligible contest at/after --since '
+                         'instead of a random one (--count N = the N earliest)')
     args = ap.parse_args()
 
     kinds = {k.strip().lower() for k in args.type.split(',') if k.strip()}
@@ -95,13 +102,20 @@ def main():
 
     if not pool:
         sys.exit('no eligible contest')
-    picks = random.sample(pool, min(args.count, len(pool)))
+    by_id = {c['id']: c for c in contests}
+    pool.sort(key=lambda cid: by_id[cid]['start_epoch_second'])
+    n = min(args.count, len(pool))
+    # --first: chronological catch-up (the pool is date-sorted, so the head of
+    # it IS the first untouched contest after --since); otherwise a random draw.
+    picks = pool[:n] if args.first else random.sample(pool, n)
     print(f'pool: {len(pool)} untouched contests '
           f'({", ".join(f"{k}:{sum(1 for c in pool if c.startswith(k))}" for k in sorted(kinds))})'
           f' | excluded: {len(touched_any)} touched'
           + (f' ({len(touched_any - touched_ac)} attempted without AC)' if not args.allow_attempts else ''))
+    if args.first:
+        print(f'first {len(picks)} from {args.since} (chronological, no draw)')
     for cid in picks:
-        meta = next(c for c in contests if c['id'] == cid)
+        meta = by_id[cid]
         date = dt.datetime.fromtimestamp(meta['start_epoch_second'],
                                          dt.timezone.utc).strftime('%Y-%m-%d')
         print(f'{cid}  {date}  rated {meta["rate_change"]}  https://atcoder.jp/contests/{cid}')

@@ -77,6 +77,7 @@ apredict.py --contest abc350 --target 1900   # what rank/performance you need
 ahistory.py --user lollospadalaser --csv out/history.csv --html out/history.html
 asuggest.py --rating 1800 --count 10         # unsolved problems at your level
 apick.py --user lollospadalaser --count 3    # random unsolved ABC/ARC/AGC
+apick.py --first --since 2023-01-01          # FIRST untouched contest from that date
 asimulate.py --contest abc300 --rank 1500    # rating from a virtual contest
 asimulate.py --list                          # the simulated chain so far
 
