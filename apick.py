@@ -22,9 +22,8 @@ import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
-from atlib import api, ranges  # noqa: E402
+from atlib import api, picks as picksq, ranges  # noqa: E402
 
-STATE = os.path.join(HERE, 'out', 'pick_state.json')
 DAY = 24 * 3600
 
 
@@ -121,10 +120,9 @@ def main():
                                          dt.timezone.utc).strftime('%Y-%m-%d')
         print(f'{cid}  {date}  rated {meta["rate_change"]}  https://atcoder.jp/contests/{cid}')
 
-    os.makedirs(os.path.dirname(STATE), exist_ok=True)
-    hist = api._read(STATE) or {'picks': []}
-    hist['picks'] = (hist.get('picks', []) + picks)[-200:]
-    api._write(STATE, hist)
+    queue = picksq.record_picks(picks)
+    print(f'queued for the next avirtual run: {", ".join(queue) or "-"} '
+          f'(avirtual.py checks these directly, no site scan)')
 
 
 if __name__ == '__main__':

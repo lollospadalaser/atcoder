@@ -29,7 +29,7 @@ import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
-from atlib import api, field as fieldmod, formula, plotting, ranges, session  # noqa: E402
+from atlib import api, field as fieldmod, formula, picks as picksq, plotting, ranges, session  # noqa: E402
 
 K_WINDOW = 150
 
@@ -46,7 +46,7 @@ SERIES = ('abc', 'arc', 'agc')
 PRACTICE_SLACK = 2.5 * 3600   # a contest is <= 2h; more than this = separate sessions
 
 
-def discover(user, since_ts=None, refresh=False, progress=True):
+def discover(user, since_ts=None, refresh=False, progress=True, restrict=None):
     """Which contests have a virtual run of yours?
 
     kenkoooo's submission feed is the usual source, but it lags: abc215 was not
@@ -54,6 +54,11 @@ def discover(user, since_ts=None, refresh=False, progress=True):
     authoritative check is each contest's virtual standings. A scan of every
     ABC/ARC/AGC since 2019 is ~660 requests at ~1/s, and the verdict per contest
     is cached forever in out/discovery.json, so later runs only check new ones.
+
+    Contests that apick handed out and that are not computed yet (atlib.picks)
+    are checked FIRST on every run, whatever the cache says, so a run you just
+    finished is picked up without waiting for kenkoooo or rescanning the site.
+    `restrict` limits the pass to the given ids (that is what --picked does).
     """
     todo_note = set()
     state = api._read(DISCOVERY) or {}
@@ -96,27 +101,46 @@ def discover(user, since_ts=None, refresh=False, progress=True):
     import time as _time
     now = int(_time.time())
     fresh_window = RECHECK_HOURS * 3600
-    todo = []
-    for c in contests:
-        cid = c['id']
-        rec = checked.get(cid)
-        if refresh or rec is None:
-            todo.append(cid)
-            continue
-        # a verdict of "no" is only as good as when it was taken: you can run a
-        # virtual contest TODAY on a 2021 contest. Re-check the plausible ones -
-        # those where kenkoooo (which lags by hours) now reports submissions -
-        # once per RECHECK_HOURS.
-        if (not rec.get('v') and cid in hinted
-                and now - rec.get('at', 0) > fresh_window):
-            todo.append(cid)
-            todo_note.add(cid)
-    todo.sort(key=lambda cid: (cid not in hinted, cid))     # hits first
+    picked = picksq.pending()
+    todo, picked_todo, missing = [], [], []
+    if restrict is not None:
+        # targeted pass (--picked): only the queue, always re-asked, no scan
+        by_id = {c['id']: c for c in contests}
+        todo = [cid for cid in restrict if cid in by_id]
+        picked_todo = todo[:]
+        missing = [cid for cid in restrict if cid not in by_id]
+    else:
+        for c in contests:
+            cid = c['id']
+            # a picked contest is asked again on EVERY run until it is computed:
+            # that is what replaces a site rescan after a virtual run
+            if cid in picked:
+                todo.append(cid)
+                picked_todo.append(cid)
+                continue
+            rec = checked.get(cid)
+            if refresh or rec is None:
+                todo.append(cid)
+                continue
+            # a verdict of "no" is only as good as when it was taken: you can run
+            # a virtual contest TODAY on a 2021 contest. Re-check the plausible
+            # ones - those where kenkoooo (which lags by hours) now reports
+            # submissions - once per RECHECK_HOURS.
+            if (not rec.get('v') and cid in hinted
+                    and now - rec.get('at', 0) > fresh_window):
+                todo.append(cid)
+                todo_note.add(cid)
+    todo.sort(key=lambda cid: (cid not in picked, cid not in hinted, cid))  # hits first
     if progress:
         print(f'discovery: {len(contests)} in range | {len(checked)} known '
               f'({seeded} seeded) | {len(todo)} to check'
               + (f' ({len(todo_note)} re-checks: new submissions seen by kenkoooo)'
                  if todo_note else ''), flush=True)
+        if picked_todo:
+            print(f'  pending picks checked first: {", ".join(picked_todo)}', flush=True)
+        if missing:
+            print(f'  pending picks not in the rated ABC/ARC/AGC list: '
+                  f'{", ".join(missing)}', flush=True)
     for n, cid in enumerate(todo, 1):
         try:
             data = session.get_json_nocache(f'/contests/{cid}/standings/virtual/json')
@@ -275,6 +299,9 @@ def main():
     ap.add_argument('--include-practice', action='store_true',
                     help='also reconstruct contests you solved in practice mode '
                          '(no virtual run recorded) from your submissions')
+    ap.add_argument('--picked', action='store_true',
+                    help='check ONLY the contests apick.py queued and that are not '
+                         'computed yet, then update the chain - no site scan')
     ap.add_argument('--since', default=None,
                     help='YYYY-MM-DD: only contests starting on/after it (the '
                          'chain then starts at the first one kept)')
@@ -285,6 +312,13 @@ def main():
 
     if args.contest:
         only = [args.contest]
+    elif args.picked:
+        queued = picksq.pending()
+        if not queued:
+            sys.exit('the pending queue is empty (apick.py fills it): '
+                     'use --all for a full pass')
+        only = discover(args.user, refresh=True, restrict=queued)
+        print(f'{len(only)} of {len(queued)} pending picks have a virtual run')
     elif args.all:
         if args.discover or not os.environ.get('AT_FROM_SUBMISSIONS'):
             # no date filter here: --since refers to when YOU ran the contest,
@@ -363,9 +397,10 @@ def main():
             print(f'  ({reused} contests reused from {os.path.basename(state_path)})', flush=True)
             reused = 0
 
-    # a single-contest run must not wipe the career: merge the new run into the
-    # contests already stored, then rebuild the chain over everything
-    if args.contest and prev:
+    # a single-contest (or picked-only) run must not wipe the career: merge the
+    # new run into the contests already stored, then rebuild the chain over
+    # everything
+    if (args.contest or args.picked) and prev:
         have = {r['contest'] for r in rows}
         for cid, r in prev.items():
             if cid in have or r.get('perf') is None or r.get('rank') is None:
@@ -378,6 +413,13 @@ def main():
                          'perf': r['perf'], 'rperf': r.get('rperf', r['perf'])})
     if not rows:
         sys.exit('nothing to compute')
+
+    # a pick that just became a rating row leaves the queue apick.py filled
+    removed = picksq.resolve(r['contest'] for r in rows)
+    if removed:
+        left = picksq.pending()
+        print('pending queue: ' + ', '.join(removed) + ' now computed'
+              + (f' (left: {", ".join(left)})' if left else ' (queue empty)'))
 
     # order by when the run happened, not by the contest's original date
     unknown = 0

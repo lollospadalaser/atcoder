@@ -165,11 +165,19 @@ participants; then performance, cap, exaggeration on the first contest, chain.
 ```bash
 avirtual.py --contest abc395
 avirtual.py --all --csv out/virtual_rating.csv
+avirtual.py --picked        # only what apick.py queued, no site scan
 ```
 
-Measured on Lollo's own runs: 25 of the 55 contests he has submissions in are
-real virtual participations (the other 29 are practice submissions, which AtCoder
-does not record as virtual runs), final simulated rating **1481**.
+`apick.py` records every contest it hands out in `out/pick_state.json -> pending`
+(`atlib/picks.py`). `avirtual.py` re-checks those first on every run - one
+standings request each, even when the discovery cache says "no" - so a virtual
+you just finished is picked up without rescanning the site; `--picked` checks
+nothing else. A pick leaves the queue as soon as it became a rating row
+(queue capped at the 10 most recent picks).
+
+Measured on Lollo's own runs: 27 of the 56 contests he has submissions in are
+real virtual participations (the others are practice submissions, which AtCoder
+does not record as virtual runs), final simulated rating **1561**.
 
 AtCoder stores nothing for virtual participation, so there is no history to
 extend. `asimulate.py` keeps its own chain in `out/sim_<handle>.json`: give it
