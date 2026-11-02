@@ -9,7 +9,7 @@ the old "no accepted solution" rule.
 --first replaces the random draw with the EARLIEST eligible contest at/after
 --since (chronological catch-up); --count N then takes the N earliest.
 
-    apick.py [--type abc,arc,agc] [--since 2019-01-01] [--count 1]
+    apick.py [--type abc,arc,agc] [--since 2026-01-01] [--count 1]
              [--exclude abc350,abc351] [--fit-rating] [--allow-attempts]
              [--first]
 """
@@ -53,7 +53,8 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('--user', default='lollospadalaser')
     ap.add_argument('--type', default='abc,arc,agc')
-    ap.add_argument('--since', default='2019-01-01')
+    ap.add_argument('--since', default='2026-01-01',
+                    help='earliest date, YYYY-MM-DD (default 2026-01-01)')
     ap.add_argument('--count', type=int, default=1)
     ap.add_argument('--exclude', default='')
     ap.add_argument('--refresh', action='store_true')
