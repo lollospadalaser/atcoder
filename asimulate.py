@@ -11,10 +11,10 @@ with the official seed and appends it to a saved chain.
     asimulate.py --list
     asimulate.py --reset
 
-The first contest applies AtCoder's newcomer exaggeration,
-    Perf = (Perf - Center) * 1.5 + Center,
-and the chain starts from scratch (rating = mapRating(perf - f(1)) = perf - 1200),
-exactly like a real first participation.
+No newcomer exaggeration: measured on 358,178 real rating transitions, the
+official chain applied to the official performances reproduces NewRating to MAE
+0.25, and a debut rating is exactly mapRating(perf - 1200). Adding the 1.5
+"exaggeration" pushed the first rating to MAE 61.8 - that step does not exist.
 
 State lives in out/sim_<handle>.json.
 """
@@ -101,6 +101,8 @@ def main():
     print(f'{cid}: {len(res)} participants, {rated_n} rated | range {ranges.fmt(rr)} '
           f'| cap {cap if cap else "none"}')
 
+    # a first contest needs no special case: the chain's f(1) already gives
+    # rating = perf - 1200, exactly what AtCoder does for a debut
     first = not state['contests']
     if args.perf is not None:
         perf = float(args.perf)
@@ -111,7 +113,8 @@ def main():
         if not args.no_window:
             print('  building the seed from neighbouring contests (~150 requests)', flush=True)
             amap = fieldmod.aperf_map(cid, k=150)
-            field_vals = [amap.get(res[i]['UserScreenName'], center_for(cid))
+            center = center_for(cid)   # not as a get() default: it walks contests.json
+            field_vals = [amap.get(res[i]['UserScreenName'], center)
                           for i in formula.contest_field(res)]
         else:
             field_vals = []
@@ -127,11 +130,6 @@ def main():
         perf = formula.solve_performance(lo, table, rank - 0.5)
     else:
         sys.exit('pass --rank or --perf')
-
-    if first:
-        center = center_for(cid)
-        perf = (perf - center) * 1.5 + center
-        print(f'first contest: newcomer exaggeration applied (Center {center:.0f})')
 
     rperf = perf if cap is None else min(perf, cap)
     state['contests'].append({'contest': cid, 'rank': rank, 'perf': perf, 'rperf': rperf})

@@ -35,8 +35,8 @@ K_WINDOW = 150
 
 
 def center_for(cid):
-    return {'agc': 1200.0, 'arc': 1000.0, 'abc': 800.0}.get(
-        ranges.contest_kind(cid), 800.0)
+    """Newcomer seed (Center) in force when the contest was held."""
+    return fieldmod.contest_center(cid)
 
 
 DISCOVERY = os.path.join(HERE, 'out', 'discovery.json')
@@ -284,7 +284,10 @@ def performance_for(cid, rank):
     if not members:
         return None, 0
     amap = fieldmod.aperf_map(cid, k=K_WINDOW)
-    seed = [amap.get(res[i]['UserScreenName'], center_for(cid)) for i in members]
+    # hoist the default: center_for() walks contests.json, and as a dict.get()
+    # default it ran once per participant (~10k times = 25 s per contest)
+    center = center_for(cid)
+    seed = [amap.get(res[i]['UserScreenName'], center) for i in members]
     lo, table = formula.seed_table(seed)
     return formula.solve_performance(lo, table, rank - 0.5), len(members)
 
@@ -398,10 +401,12 @@ def render(rows, user, args, partial=False, source='submissions'):
         print(f'note: {unknown} runs without a submission timestamp '
               f'(ordered by contest date)')
 
-    # first contest: newcomer exaggeration, then the official chain
+    # NO newcomer exaggeration here. Measured against 358,178 real rating
+    # transitions (6,673 cached histories): feeding the official performances
+    # straight into the chain reproduces official NewRating to MAE 0.25, 100%
+    # within +-1; adding (Perf - Center)*1.5 + Center on the debut blows the
+    # first contest up to MAE 61.8. A debut rating IS mapRating(perf - 1200).
     perfs = [r['rperf'] for r in rows]
-    first_cid = rows[0]['contest']
-    perfs[0] = (perfs[0] - center_for(first_cid)) * 1.5 + center_for(first_cid)
     ratings = formula.rating_after(perfs)
 
     # --since only narrows what is SHOWN: the chain itself is always the full

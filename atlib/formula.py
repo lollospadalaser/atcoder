@@ -89,23 +89,47 @@ def aperf_from_history(entries, before_ts, newcomer_center):
 # performance from rank
 # --------------------------------------------------------------------------- #
 def seed_table(aperfs, lo=-3000, hi=9000):
-    """Precomputed sum_j 1/(1+6^((X-a_j)/400)) for integer X, plus a solver.
+    """sum_j 1/(1+6^((X-a_j)/400)) for integer X, computed on demand.
 
-    Same trick as the Codeforces implementation: build the table once per
-    contest instead of doing a full sum per participant. Returns (lo, table).
+    Same trick as the Codeforces implementation: one table per contest instead
+    of a full sum per participant. It used to be EAGER (12,001 points x ~2,000
+    distinct APerfs = 24M float ops, 27 s per contest in CPython) - but the
+    binary search in `solve_performance` only ever touches ~14 points, so the
+    entries are now computed lazily. Same numbers, 1000x faster.
     """
     hist = {}
     for a in aperfs:
         k = int(round(a))
         hist[k] = hist.get(k, 0) + 1
-    vals = sorted(hist)
-    table = []
-    for X in range(lo, hi + 1):
+    return lo, _SeedTable(sorted(hist.items()), lo, hi)
+
+
+class _SeedTable:
+    """Lazy, index-compatible table: table[i] == sum at X = lo + i."""
+
+    __slots__ = ('vals', 'lo', 'hi', '_cache')
+
+    def __init__(self, vals, lo, hi):
+        self.vals = vals
+        self.lo = lo
+        self.hi = hi
+        self._cache = {}
+
+    def __len__(self):
+        return self.hi - self.lo + 1
+
+    def value_at(self, x):
         s = 0.0
-        for a in vals:
-            s += hist[a] / (1.0 + BASE ** ((X - a) / 400.0))
-        table.append(s)
-    return lo, table
+        for a, c in self.vals:
+            s += c / (1.0 + BASE ** ((x - a) / 400.0))
+        return s
+
+    def __getitem__(self, i):
+        x = self.lo + i
+        v = self._cache.get(x)
+        if v is None:
+            v = self._cache[x] = self.value_at(x)
+        return v
 
 
 def solve_performance(lo, table, target):

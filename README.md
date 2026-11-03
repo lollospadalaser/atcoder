@@ -160,7 +160,20 @@ survives restarts. Expired cookies fail loudly (`SessionError`), never silently.
 virtual run recorded: your run's score/elapsed come from
 `standings/virtual/json`, your rank from inserting that run into the contest's
 real `standings/json` by (score desc, elapsed asc), limited to the rated
-participants; then performance, cap, exaggeration on the first contest, chain.
+participants; then performance, cap, chain.
+
+Two things this had to get right, both measured against atcoder.jp's own numbers
+(`cache/hist__*`, 358,178 real rating transitions):
+
+* **Center is a function of the contest date.** 800 for ABC / 1000 for ARC /
+  1200 for AGC up to 2025-10-31, 1200 for everything from ABC430 on. Picking it
+  by series alone understates the seed of every recent contest and drags every
+  performance down: MAE 38.2 on abc459 and 50.6 on abc467, against 9.3 / 14.2
+  with the right Center (bias went from -26 / -31 to +9 / +14).
+* **There is no newcomer exaggeration.** Feeding the official performances
+  straight into the chain reproduces NewRating to MAE 0.25, 100% within +-1. The
+  `(Perf - Center)*1.5 + Center` step put the debut at MAE 61.8 - it does not
+  exist. A debut rating IS `mapRating(perf - 1200)`.
 
 ```bash
 avirtual.py --contest abc395
@@ -191,8 +204,7 @@ does not record as virtual runs), final simulated rating **1561**.
 AtCoder stores nothing for virtual participation, so there is no history to
 extend. `asimulate.py` keeps its own chain in `out/sim_<handle>.json`: give it
 the rank from your virtual run (the standings page of that run) and it computes
-the performance with the official seed, applies the newcomer exaggeration
-`Perf = (Perf - Center) * 1.5 + Center` on the first contest, and appends the
+the performance with the official seed, and appends the
 capped performance to the chain. The first contest therefore lands at
 `rating = perf - 1200`, exactly like a real first participation.
 

@@ -128,11 +128,16 @@ def problem_models(refresh=False):
                     ttl=None if refresh else DAY)
 
 
+_META_MEMO = {}
+
+
 def contest_meta(cid):
-    for c in contests():
-        if c['id'] == cid:
-            return c
-    return None
+    # memoised: callers ask per participant and the list has ~700 entries
+    if cid in _META_MEMO:
+        return _META_MEMO[cid]
+    hit = next((c for c in contests() if c['id'] == cid), None)
+    _META_MEMO[cid] = hit
+    return hit
 
 
 # --------------------------------------------------------------------------- #
