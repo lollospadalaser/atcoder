@@ -46,7 +46,8 @@ SERIES = ('abc', 'arc', 'agc')
 PRACTICE_SLACK = 2.5 * 3600   # a contest is <= 2h; more than this = separate sessions
 
 
-def discover(user, since_ts=None, refresh=False, progress=True, restrict=None):
+def discover(user, since_ts=None, refresh=False, progress=True, restrict=None,
+             on_snapshot=None):
     """Which contests have a virtual run of yours?
 
     kenkoooo's submission feed is the usual source, but it lags: abc215 was not
@@ -141,6 +142,9 @@ def discover(user, since_ts=None, refresh=False, progress=True, restrict=None):
         if missing:
             print(f'  pending picks not in the rated ABC/ARC/AGC list: '
                   f'{", ".join(missing)}', flush=True)
+    # snapshot point: right after the pending picks (a few seconds), or after the
+    # first 25 checks when there are no picks waiting
+    snap_at = len(picked_todo) if picked_todo else min(25, len(todo))
     for n, cid in enumerate(todo, 1):
         try:
             data = session.get_json_nocache(f'/contests/{cid}/standings/virtual/json')
@@ -157,6 +161,17 @@ def discover(user, since_ts=None, refresh=False, progress=True, restrict=None):
         if n % 25 == 0:
             os.makedirs(os.path.dirname(DISCOVERY), exist_ok=True)
             api._write(DISCOVERY, state)
+        # early view: as soon as the first batch (the pending picks) is checked,
+        # hand the runs known SO FAR to the caller so it can plot them while the
+        # rest of the scan keeps running
+        if on_snapshot and n == snap_at:
+            on_snapshot(sorted(c for c, v in checked.items() if v.get('v')),
+                        n, len(todo))
+            on_snapshot = None
+    # tiny scan (or nothing to check): the cached knowledge is all there is
+    if on_snapshot:
+        on_snapshot(sorted(c for c, v in checked.items() if v.get('v')), 0, len(todo))
+        on_snapshot = None
     os.makedirs(os.path.dirname(DISCOVERY), exist_ok=True)
     api._write(DISCOVERY, state)
     found = sorted((cid for cid, v in checked.items() if v.get('v')),
@@ -286,59 +301,8 @@ def contests_with_submissions(user):
     return sorted([c for c in seen if c in starts], key=lambda c: starts[c])
 
 
-def main():
-    ap = argparse.ArgumentParser()
-    ap.add_argument('--user', default='lollospadalaser')
-    ap.add_argument('--contest')
-    ap.add_argument('--all', action='store_true')
-    ap.add_argument('--csv')
-    ap.add_argument('--outdir', default=os.path.join(HERE, 'out'))
-    ap.add_argument('--discover', action='store_true',
-                    help='find your virtual runs by scanning the contests themselves '
-                         '(authoritative; kenkoooo lags) - ~1 request per contest, cached')
-    ap.add_argument('--include-practice', action='store_true',
-                    help='also reconstruct contests you solved in practice mode '
-                         '(no virtual run recorded) from your submissions')
-    ap.add_argument('--picked', action='store_true',
-                    help='check ONLY the contests apick.py queued and that are not '
-                         'computed yet, then update the chain - no site scan')
-    ap.add_argument('--since', default=None,
-                    help='YYYY-MM-DD: only contests starting on/after it (the '
-                         'chain then starts at the first one kept)')
-    ap.add_argument('--force', action='store_true',
-                    help='recompute every contest (default: reuse out/virtual_state.json)')
-    ap.add_argument('--no-plots', action='store_true')
-    args = ap.parse_args()
-
-    if args.contest:
-        only = [args.contest]
-    elif args.picked:
-        queued = picksq.pending()
-        if not queued:
-            sys.exit('the pending queue is empty (apick.py fills it): '
-                     'use --all for a full pass')
-        only = discover(args.user, refresh=True, restrict=queued)
-        print(f'{len(only)} of {len(queued)} pending picks have a virtual run')
-    elif args.all:
-        if args.discover or not os.environ.get('AT_FROM_SUBMISSIONS'):
-            # no date filter here: --since refers to when YOU ran the contest,
-            # so an old round run today must still be discovered
-            only = discover(args.user, since_ts=None, refresh=False)
-            print(f'{len(only)} virtual contests found by scanning')
-        else:
-            only = contests_with_submissions(args.user)
-        # --since is applied later, on the participation date of each run
-        print(f'{len(only)} contests with submissions')
-    else:
-        sys.exit('pass --contest <id> or --all')
-
-    # incremental: a finished contest's virtual standings never change, so reuse
-    state_path = os.path.join(args.outdir, 'virtual_state.json')
-    prev_state = api._read(state_path) if os.path.exists(state_path) else None
-    prev = {}
-    if prev_state and not args.force and prev_state.get('user') == args.user:
-        prev = {c['contest']: c for c in (prev_state.get('contests') or [])}
-
+def compute_rows(only, user, prev, force=False, include_practice=False):
+    """Contest ids -> rating rows, reusing whatever the stored state already has."""
     rows = []
     reused = 0
     for cid in only:
@@ -346,6 +310,7 @@ def main():
             r = dict(prev[cid])
             if r.get('perf') is not None and r.get('rank') is not None:
                 rows.append({'contest': cid, 'date': r.get('date'),
+                             'contest_date': r.get('contest_date', r.get('date')),
                              'score': r.get('score', 0), 'elapsed': r.get('elapsed', 0),
                              'rank_virtual': r.get('rank_virtual'),
                              'rank': r.get('rank'), 'rated': r.get('rated', 0),
@@ -353,19 +318,19 @@ def main():
                 reused += 1
                 continue
         try:
-            mine = my_virtual_row(cid, args.user)
+            mine = my_virtual_row(cid, user)
         except session.SessionError as exc:
             sys.exit(str(exc))
         except Exception as exc:                 # 404: no virtual standings for it
             mine = None
-            if not args.include_practice:
+            if not include_practice:
                 print(f'{cid}: skipped ({str(exc)[:60]})')
                 continue
         if not mine:
-            if not args.include_practice:
+            if not include_practice:
                 print(f'{cid}: no virtual participation found, skipped')
                 continue
-            mine, why = practice_run(cid, args.user)
+            mine, why = practice_run(cid, user)
             if not mine:
                 print(f'{cid}: practice run not usable ({why})')
                 continue
@@ -393,38 +358,37 @@ def main():
                      'elapsed': mine['elapsed'] / 1e9, 'rank_virtual': mine['rank_virtual'],
                      'rank': place['rank'], 'rated': place['rated'],
                      'perf': perf, 'rperf': rperf})
-        if reused:
-            print(f'  ({reused} contests reused from {os.path.basename(state_path)})', flush=True)
-            reused = 0
+    if reused:
+        print(f'  ({reused} contests reused from the previous state)', flush=True)
+    return rows
 
-    # a single-contest (or picked-only) run must not wipe the career: merge the
-    # new run into the contests already stored, then rebuild the chain over
-    # everything
-    if (args.contest or args.picked) and prev:
-        have = {r['contest'] for r in rows}
-        for cid, r in prev.items():
-            if cid in have or r.get('perf') is None or r.get('rank') is None:
-                continue
-            rows.append({'contest': cid, 'date': r.get('date'),
-                         'contest_date': r.get('contest_date'),
-                         'score': r.get('score'), 'elapsed': r.get('elapsed'),
-                         'rank_virtual': r.get('rank_virtual'),
-                         'rank': r.get('rank'), 'rated': r.get('rated', 0),
-                         'perf': r['perf'], 'rperf': r.get('rperf', r['perf'])})
+
+def render(rows, user, args, partial=False, source='submissions'):
+    """Order the runs, chain the official formula, print the table, write plots.
+
+    `partial=True` is the early view taken while the discovery scan is still
+    running: it writes the plots (so they can be looked at right away) but it
+    must NOT write out/virtual_state.json - asuggest.py reads that as the
+    canonical rating - and it must not consume pending picks.
+    """
     if not rows:
+        if partial:
+            print('  (no virtual run known yet - nothing to plot)', flush=True)
+            return None
         sys.exit('nothing to compute')
 
-    # a pick that just became a rating row leaves the queue apick.py filled
-    removed = picksq.resolve(r['contest'] for r in rows)
-    if removed:
-        left = picksq.pending()
-        print('pending queue: ' + ', '.join(removed) + ' now computed'
-              + (f' (left: {", ".join(left)})' if left else ' (queue empty)'))
+    if not partial:
+        # a pick that just became a rating row leaves the queue apick.py filled
+        removed = picksq.resolve(r['contest'] for r in rows)
+        if removed:
+            left = picksq.pending()
+            print('pending queue: ' + ', '.join(removed) + ' now computed'
+                  + (f' (left: {", ".join(left)})' if left else ' (queue empty)'))
 
     # order by when the run happened, not by the contest's original date
     unknown = 0
     for r in rows:
-        ts = run_time(r['contest'], args.user, refresh=args.force)
+        ts = run_time(r['contest'], user, refresh=args.force and not partial)
         if ts is None:
             ts = r.get('date')
             unknown += 1
@@ -453,9 +417,9 @@ def main():
               f'of {len(rows)} runs; the chain still covers all of them')
     print(f'{"contest":<10}{"ran":<11}{"score":>7}{"rank":>8}{"of rated":>9}'
           f'{"perf":>7}{"rating":>8}{"delta":>7}')
-    prev = None
+    prev_rating = None
     for r, rating in shown:
-        delta = '' if prev is None else f'{rating - prev:+.0f}'
+        delta = '' if prev_rating is None else f'{rating - prev_rating:+.0f}'
         score = f'{r["score"]:>7.0f}' if r.get('score') is not None else ' ' * 7
         rank = f'{r["rank"]:>8.0f}' if r.get('rank') is not None else ' ' * 8
         rated_n = f'{r["rated"]:>9}' if r.get('rated') is not None else ' ' * 9
@@ -464,33 +428,36 @@ def main():
             if r.get('run_ts') else '-'
         print(f'{r["contest"]:<10}{ran:<11}{score}{rank}{rated_n}'
               f'{r["perf"]:>7.0f}{rating:>8.0f}{delta:>7}')
-        prev = rating
-    print(f'\nfinal simulated rating: {ratings[-1]:.0f} after {len(rows)} contests')
+        prev_rating = rating
+    tag = ' (partial)' if partial else ''
+    print(f'\nfinal simulated rating{tag}: {ratings[-1]:.0f} after {len(rows)} contests')
 
     # persisted so asuggest.py can default to the virtual rating
     import time as _time
     # a filtered run must not overwrite the canonical full-career state that
     # asuggest.py reads by default
-    if args.include_practice:
-        fname = 'virtual_state_practice.json'
+    if partial:
+        state_path = None
+    elif args.include_practice:
+        state_path = os.path.join(args.outdir, 'virtual_state_practice.json')
     else:
-        fname = 'virtual_state.json'   # always the full career
-    state_path = os.path.join(args.outdir, fname)
-    os.makedirs(args.outdir, exist_ok=True)
-    with open(state_path, 'w') as fh:
-        json.dump({'user': args.user, 'source': ('discover' if args.discover else
-                                                ('practice' if args.include_practice
-                                                 else 'submissions')),
-                   'updated': int(_time.time()),
-                   'final_rating': round(ratings[-1], 1),
-                   'contests': [{'contest': r['contest'], 'date': r.get('run_ts') or r['date'],
-                                 'score': r.get('score'), 'elapsed': r.get('elapsed'),
-                                 'rank_virtual': r.get('rank_virtual'),
-                                 'rank': r.get('rank'), 'rated': r.get('rated'),
-                                 'rperf': round(r.get('rperf', r['perf']), 1),
-                                 'perf': round(r['perf'], 1), 'rating': round(v, 1)}
-                                for r, v in zip(rows, ratings)]}, fh, indent=1)
-    print(f'state: {state_path}')
+        state_path = os.path.join(args.outdir, 'virtual_state.json')
+    if state_path:
+        os.makedirs(args.outdir, exist_ok=True)
+        with open(state_path, 'w') as fh:
+            json.dump({'user': user, 'source': ('practice' if args.include_practice
+                                                else source),
+                       'updated': int(_time.time()),
+                       'final_rating': round(ratings[-1], 1),
+                       'contests': [{'contest': r['contest'],
+                                     'date': r.get('run_ts') or r['date'],
+                                     'score': r.get('score'), 'elapsed': r.get('elapsed'),
+                                     'rank_virtual': r.get('rank_virtual'),
+                                     'rank': r.get('rank'), 'rated': r.get('rated'),
+                                     'rperf': round(r.get('rperf', r['perf']), 1),
+                                     'perf': round(r['perf'], 1), 'rating': round(v, 1)}
+                                    for r, v in zip(rows, ratings)]}, fh, indent=1)
+        print(f'state: {state_path}')
 
     if not args.no_plots and shown:
         os.makedirs(args.outdir, exist_ok=True)
@@ -507,20 +474,23 @@ def main():
                 (rating_series, 'virtual_rating.png',
                  'Simulated AtCoder rating', 'rating')):
             path = os.path.join(args.outdir, name)
-            if plotting.series_png(series, path, title, ylabel):
+            if plotting.series_png(series, path, title + tag, ylabel):
                 made.append(path)
         html_path = plotting.report_html(
             [('performance per virtual contest', perf_series),
              ('simulated rating', rating_series)],
             os.path.join(args.outdir, 'virtual_history.html'),
-            f'{args.user} - AtCoder virtual rating',
+            f'{user} - AtCoder virtual rating{tag}',
             note=('Ratings come from the official formulas; the rank is this '
-                  'virtual run inserted into the contest\'s real field.'))
+                  'virtual run inserted into the contest\'s real field.'
+                  + (' EARLY VIEW: the discovery scan was still running, so more '
+                     'runs may exist - the final pass rewrites these plots.'
+                     if partial else '')))
         made.append(html_path)
         for path in made:
             print(f'plot: {path}')
 
-    if args.csv:
+    if args.csv and not partial:
         os.makedirs(os.path.dirname(os.path.abspath(args.csv)), exist_ok=True)
         with open(args.csv, 'w') as fh:
             fh.write('contest,score,elapsed_s,virtual_rank,real_rank,rated_count,'
@@ -530,6 +500,99 @@ def main():
                          f'{r["rank_virtual"]},{r["rank"]:.0f},{r["rated"]},'
                          f'{r["perf"]:.0f},{rating:.0f}\n')
         print(f'wrote {args.csv}')
+    return ratings[-1]
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument('--user', default='lollospadalaser')
+    ap.add_argument('--contest')
+    ap.add_argument('--all', action='store_true')
+    ap.add_argument('--csv')
+    ap.add_argument('--outdir', default=os.path.join(HERE, 'out'))
+    ap.add_argument('--discover', action='store_true',
+                    help='find your virtual runs by scanning the contests themselves '
+                         '(authoritative; kenkoooo lags) - ~1 request per contest, cached')
+    ap.add_argument('--include-practice', action='store_true',
+                    help='also reconstruct contests you solved in practice mode '
+                         '(no virtual run recorded) from your submissions')
+    ap.add_argument('--picked', action='store_true',
+                    help='check ONLY the contests apick.py queued and that are not '
+                         'computed yet, then update the chain - no site scan')
+    ap.add_argument('--since', default=None,
+                    help='YYYY-MM-DD: only contests starting on/after it (the '
+                         'chain then starts at the first one kept)')
+    ap.add_argument('--force', action='store_true',
+                    help='recompute every contest (default: reuse out/virtual_state.json)')
+    ap.add_argument('--no-plots', action='store_true')
+    args = ap.parse_args()
+
+    # incremental: a finished contest's virtual standings never change, so reuse
+    state_path = os.path.join(args.outdir, 'virtual_state.json')
+    prev_state = api._read(state_path) if os.path.exists(state_path) else None
+    prev = {}
+    if prev_state and not args.force and prev_state.get('user') == args.user:
+        prev = {c['contest']: c for c in (prev_state.get('contests') or [])}
+
+    def early(found, scanned, total):
+        """Show what is already known while the discovery scan keeps running.
+
+        Plots are rewritten in place (and marked partial); the canonical state
+        out/virtual_state.json is NOT touched and no pending pick is consumed.
+        """
+        if args.no_plots:
+            return
+        print(f'\n--- early view: {scanned}/{total} checked so far, '
+              f'{len(found)} virtual runs known - writing plots now ---', flush=True)
+        snapshot_rows = compute_rows(found, args.user, prev)
+        render(snapshot_rows, args.user, args, partial=True, source='discover')
+        print('--- early view written, the scan continues; the final pass '
+              'rewrites it ---\n', flush=True)
+
+    source = 'submissions'
+    if args.contest:
+        only = [args.contest]
+    elif args.picked:
+        queued = picksq.pending()
+        if not queued:
+            sys.exit('the pending queue is empty (apick.py fills it): '
+                     'use --all for a full pass')
+        only = discover(args.user, refresh=True, restrict=queued)
+        print(f'{len(only)} of {len(queued)} pending picks have a virtual run')
+    elif args.all:
+        if args.discover or not os.environ.get('AT_FROM_SUBMISSIONS'):
+            # no date filter here: --since refers to when YOU ran the contest,
+            # so an old round run today must still be discovered
+            source = 'discover'
+            only = discover(args.user, since_ts=None, refresh=False,
+                            on_snapshot=early)
+            print(f'{len(only)} virtual contests found by scanning')
+        else:
+            only = contests_with_submissions(args.user)
+        # --since is applied later, on the participation date of each run
+        print(f'{len(only)} contests with submissions')
+    else:
+        sys.exit('pass --contest <id> or --all')
+
+    rows = compute_rows(only, args.user, prev, force=args.force,
+                        include_practice=args.include_practice)
+
+    # a single-contest (or picked-only) run must not wipe the career: merge the
+    # new run into the contests already stored, then rebuild the chain over
+    # everything
+    if (args.contest or args.picked) and prev:
+        have = {r['contest'] for r in rows}
+        for cid, r in prev.items():
+            if cid in have or r.get('perf') is None or r.get('rank') is None:
+                continue
+            rows.append({'contest': cid, 'date': r.get('date'),
+                         'contest_date': r.get('contest_date'),
+                         'score': r.get('score'), 'elapsed': r.get('elapsed'),
+                         'rank_virtual': r.get('rank_virtual'),
+                         'rank': r.get('rank'), 'rated': r.get('rated', 0),
+                         'perf': r['perf'], 'rperf': r.get('rperf', r['perf'])})
+
+    render(rows, args.user, args, partial=False, source=source)
 
 
 if __name__ == '__main__':

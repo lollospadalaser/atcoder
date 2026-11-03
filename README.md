@@ -175,6 +175,15 @@ you just finished is picked up without rescanning the site; `--picked` checks
 nothing else. A pick leaves the queue as soon as it became a rating row
 (queue capped at the 10 most recent picks).
 
+**Early view.** `--all` does not wait for the scan to finish before showing
+anything: as soon as the first batch is checked (the pending picks, or 25
+contests when there are none) it chains everything known so far, prints the
+table and rewrites `out/virtual_*.png` / `out/virtual_history.html` in place,
+all marked `(partial)`. The scan then continues and the final pass rewrites the
+same files unstamped. A partial pass never writes `out/virtual_state.json` and
+never consumes a pending pick, so `asuggest.py` can never read a half-scanned
+rating.
+
 Measured on Lollo's own runs: 27 of the 56 contests he has submissions in are
 real virtual participations (the others are practice submissions, which AtCoder
 does not record as virtual runs), final simulated rating **1561**.
@@ -195,3 +204,17 @@ login-only (302), so the rank has to come from you.
 Everything under `cache/`, one file per request, atomic writes, corrupt entries
 read as misses, history cached forever. `out/` holds generated artefacts and the
 conversion map.
+
+Four caches keep `avirtual.py --all` at ~3 s warm:
+
+| file | what it saves |
+|---|---|
+| `out/discovery.json` | the per-contest virtual-run verdict (`v`, `at`), 693 contests: only new/unchecked ones and stale `no` verdicts (24 h, kenkoooo now shows submissions) get re-asked |
+| `out/run_times.json` | when each run happened (from the submissions HTML) |
+| `out/seed_<contest>_k150.json` | the recomputed performance seed per contest (the 150 neighbouring `results/json`) |
+| `out/virtual_state.json` | finished rows, reused instead of re-read standings; `--force` recomputes |
+
+Plus the HTTP level: `cache/contests.json` (1 day TTL), `cache/standings__<cid>` and
+`cache/vstandings__<cid>` (forever), `cache/hist__<user>`. The discovery scan is
+the one deliberate exception - it calls `standings/virtual/json` uncached,
+because a "no" of five minutes ago can already be a "yes".
