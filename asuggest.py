@@ -132,7 +132,7 @@ def main():
                  f'{"your virtual contests" if allowed else "any contest"}')
 
     picked = random.sample(pool, min(args.count, len(pool)))
-    for diff, pid, index, cid in sorted(picked, key=lambda x: -x[0]):
+    for diff, pid, index, cid in sorted(picked, key=lambda x: x[0]): #  I want from lowest to highest
         date = dt.datetime.fromtimestamp(starts.get(cid, 0), dt.timezone.utc).strftime('%Y-%m-%d')
         print(f'{diff:>5}  {index:<2} {cid:<10} {date}  '
               f'https://atcoder.jp/contests/{cid}/tasks/{pid}')

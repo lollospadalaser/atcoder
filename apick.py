@@ -2,14 +2,15 @@
 """Pick a random ABC / ARC / AGC you have never touched.
 
 Eligible = rated (rate_change != '-'), type in abc/arc/agc, started on/after
---since, and NO submissions at all from you in it (not merely no AC: an
-attempted contest is not a clean virtual either). --allow-attempts falls back to
-the old "no accepted solution" rule.
+--since (default: exactly one year before the day the script runs), and NO
+submissions at all from you in it (not merely no AC: an attempted contest is not
+a clean virtual either). --allow-attempts falls back to the old "no accepted
+solution" rule.
 
 --first replaces the random draw with the EARLIEST eligible contest at/after
 --since (chronological catch-up); --count N then takes the N earliest.
 
-    apick.py [--type abc,arc,agc] [--since 2026-01-01] [--count 1]
+    apick.py [--type abc,arc,agc] [--since YYYY-MM-DD] [--count 1]
              [--exclude abc350,abc351] [--fit-rating] [--allow-attempts]
              [--first]
 """
@@ -32,6 +33,17 @@ def epoch(date_str):
         tzinfo=dt.timezone.utc).timestamp())
 
 
+def default_since(now=None):
+    """Default window: exactly one year before the day this runs (YYYY-MM-DD).
+    Rolling on purpose - a pinned date ages out of relevance. Feb 29 has no
+    counterpart in the previous year, so it falls back to Feb 28."""
+    today = (now or dt.datetime.now(dt.timezone.utc)).date()
+    try:
+        return today.replace(year=today.year - 1).isoformat()
+    except ValueError:          # Feb 29 -> Feb 28
+        return today.replace(year=today.year - 1, day=28).isoformat()
+
+
 def touched_contests(user, refresh=False):
     """(contest ids with any submission, contest ids with an AC)."""
     key = f'subs__{user.lower()}__touched'
@@ -52,8 +64,9 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('--user', default='lollospadalaser')
     ap.add_argument('--type', default='abc,arc,agc')
-    ap.add_argument('--since', default='2026-01-01',
-                    help='earliest date, YYYY-MM-DD (default 2026-01-01)')
+    ap.add_argument('--since', default=None,
+                    help='earliest date, YYYY-MM-DD (default: exactly one year '
+                         'before today)')
     ap.add_argument('--count', type=int, default=1)
     ap.add_argument('--exclude', default='')
     ap.add_argument('--refresh', action='store_true')
@@ -67,8 +80,12 @@ def main():
     args = ap.parse_args()
 
     kinds = {k.strip().lower() for k in args.type.split(',') if k.strip()}
-    since = epoch(args.since)
+    since_str = args.since or default_since()
+    since = epoch(since_str)
     exclude = {c.strip() for c in args.exclude.split(',') if c.strip()}
+    if not args.since:
+        print(f'window: contests from {since_str} onward (default = one year '
+              f'before today; --since to override)')
 
     contests = api.contests(refresh=args.refresh)
     touched_any, touched_ac = touched_contests(args.user, refresh=args.refresh)

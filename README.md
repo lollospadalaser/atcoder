@@ -86,8 +86,9 @@ eval_conversion.py                           # score it with cross-validation
 amerge.py --cf-user X --ac-user Y            # merged rating
 ```
 
-`apick.py` draws only from contests starting on/after `--since` (default
-**2026-01-01**) that you have never submitted to; pass an earlier date to widen it.
+`apick.py` draws only from contests starting on/after `--since` (default:
+**exactly one year before the day it runs**, so the window rolls forward on its
+own) that you have never submitted to; pass an earlier date to widen it.
 
 `apredict.py` needs the contest's participant histories. It says how much of the
 seed is exact; `prefetch.py` makes it 100%.
