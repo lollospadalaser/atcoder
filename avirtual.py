@@ -17,6 +17,10 @@ How it works, end to end, with no manual rank input:
     avirtual.py --contest abc395
     avirtual.py --all                 # every contest with submissions, in order
     avirtual.py --all --csv out/virtual_rating.csv
+    avirtual.py --all --max-age off   # count every run, however old the contest
+
+--max-age (default 1y) keeps a run out of the chain when its contest was held
+more than that before you ran it; 90d/12w/6m/1y or a bare number of days.
 
 Needs a live AtCoder session: run tools/session_refresh.py first (see README).
 """
@@ -29,7 +33,7 @@ import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
-from atlib import api, field as fieldmod, formula, picks as picksq, plotting, ranges, session  # noqa: E402
+from atlib import age, api, field as fieldmod, formula, picks as picksq, plotting, ranges, session  # noqa: E402
 
 K_WINDOW = 150
 
@@ -312,8 +316,12 @@ def compute_rows(only, user, prev, force=False, include_practice=False):
         if cid in prev:
             r = dict(prev[cid])
             if r.get('perf') is not None and r.get('rank') is not None:
+                # the contest's own date, never the run date: files written
+                # before 'contest_date' existed must still give a real age
+                held = (r.get('contest_date')
+                        or (api.contest_meta(cid) or {}).get('start_epoch_second'))
                 rows.append({'contest': cid, 'date': r.get('date'),
-                             'contest_date': r.get('contest_date', r.get('date')),
+                             'contest_date': held,
                              'score': r.get('score', 0), 'elapsed': r.get('elapsed', 0),
                              'rank_virtual': r.get('rank_virtual'),
                              'rank': r.get('rank'), 'rated': r.get('rated', 0),
@@ -373,6 +381,11 @@ def render(rows, user, args, partial=False, source='submissions'):
     running: it writes the plots (so they can be looked at right away) but it
     must NOT write out/virtual_state.json - asuggest.py reads that as the
     canonical rating - and it must not consume pending picks.
+
+    `--max-age` filters the rows BEFORE the chain: a run of a contest held long
+    before you ran it is not a measurement of your current level, so it must not
+    move the rating. The rows are kept in the state (marked `valid: false`) so
+    widening the window later recovers them without recomputing anything.
     """
     if not rows:
         if partial:
@@ -401,25 +414,60 @@ def render(rows, user, args, partial=False, source='submissions'):
         print(f'note: {unknown} runs without a submission timestamp '
               f'(ordered by contest date)')
 
+    max_age = age.parse_max_age(getattr(args, 'max_age', '1y'))
+    every = rows
+    rows, excluded, unknown_age = age.split_rows(rows, max_age,
+                                                 meta_fn=api.contest_meta,
+                                                 run_key='run_ts')
+    window = age.fmt_age(max_age)
+    if max_age:
+        print(f'max round age: {window} - a contest counts only if it was held at '
+              f'most {window} before you ran it')
+    else:
+        print('max round age: off - every run counts, however old the contest')
+    if unknown_age:
+        print(f'note: {unknown_age} runs kept with unknown date (cannot prove '
+              f'they are old)')
+    if excluded:
+        import datetime as _dt
+        print(f'not counted (held more than {window} before the run): '
+              f'{len(excluded)}')
+        for r in excluded:
+            held = _dt.datetime.fromtimestamp(r['contest_date'], _dt.timezone.utc)
+            ran = _dt.datetime.fromtimestamp(r['run_ts'], _dt.timezone.utc)
+            print(f'  {r["contest"]:<10} held {held:%Y-%m-%d}  ran {ran:%Y-%m-%d}'
+                  f'  age {r["age_days"]:.0f}d')
+
     # NO newcomer exaggeration here. Measured against 358,178 real rating
     # transitions (6,673 cached histories): feeding the official performances
     # straight into the chain reproduces official NewRating to MAE 0.25, 100%
     # within +-1; adding (Perf - Center)*1.5 + Center on the debut blows the
     # first contest up to MAE 61.8. A debut rating IS mapRating(perf - 1200).
+    # Only the kept rows enter the chain: an excluded run has no performance.
     perfs = [r['rperf'] for r in rows]
-    ratings = formula.rating_after(perfs)
+    ratings = formula.rating_after(perfs) if perfs else []
+    # the second view: the career as if every run counted. Both are computed and
+    # plotted on every run (not only with 'off') so the cost of the window is
+    # visible at a glance instead of needing a second invocation.
+    perfs_all = [r['rperf'] for r in every]
+    ratings_all = formula.rating_after(perfs_all)
+
+    window_label = (f'rounds held within {window}' if max_age
+                    else 'no age limit (window off)')
 
     # --since only narrows what is SHOWN: the chain itself is always the full
     # career, otherwise a window would report a made-up rating (as if your
     # earlier runs had not happened)
-    shown = list(zip(rows, ratings))
+    cut = None
     if args.since:
         import datetime as _dt
         cut = int(_dt.datetime.strptime(args.since, '%Y-%m-%d')
                   .replace(tzinfo=_dt.timezone.utc).timestamp())
+    shown = list(zip(rows, ratings))
+    if cut:
         shown = [(r, v) for r, v in shown if (r['run_ts'] or 0) >= cut]
         print(f'since {args.since} (by participation date): showing {len(shown)} '
-              f'of {len(rows)} runs; the chain still covers all of them')
+              f'of {len(rows)} kept runs; the chain still covers every kept run')
     print(f'{"contest":<10}{"ran":<11}{"score":>7}{"rank":>8}{"of rated":>9}'
           f'{"perf":>7}{"rating":>8}{"delta":>7}')
     prev_rating = None
@@ -435,7 +483,12 @@ def render(rows, user, args, partial=False, source='submissions'):
               f'{r["perf"]:>7.0f}{rating:>8.0f}{delta:>7}')
         prev_rating = rating
     tag = ' (partial)' if partial else ''
-    print(f'\nfinal simulated rating{tag}: {ratings[-1]:.0f} after {len(rows)} contests')
+    old = len(every) - len(rows)
+    left = ((f'{ratings[-1]:.0f} after {len(rows)} runs'
+             + (f', {old} older not counted' if old else ''))
+            if ratings else '- (no run inside the window)')
+    right = f'{ratings_all[-1]:.0f} after {len(every)} runs' if ratings_all else '-'
+    print(f'\nfinal rating{tag} - {window_label}: {left} | every virtual: {right}')
 
     # persisted so asuggest.py can default to the virtual rating
     import time as _time
@@ -449,51 +502,85 @@ def render(rows, user, args, partial=False, source='submissions'):
         state_path = os.path.join(args.outdir, 'virtual_state.json')
     if state_path:
         os.makedirs(args.outdir, exist_ok=True)
+        chain = {r['contest']: v for r, v in zip(rows, ratings)}
         with open(state_path, 'w') as fh:
             json.dump({'user': user, 'source': ('practice' if args.include_practice
                                                 else source),
                        'updated': int(_time.time()),
-                       'final_rating': round(ratings[-1], 1),
+                       'final_rating': round(ratings[-1], 1) if ratings else None,
+                       # EVERY run stays here, excluded or not: only the chain
+                       # ignores it, so widening --max-age recovers it for free
                        'contests': [{'contest': r['contest'],
                                      'date': r.get('run_ts') or r['date'],
+                                     'contest_date': r.get('contest_date'),
+                                     'age_days': r.get('age_days'),
+                                     'valid': r.get('valid', True),
                                      'score': r.get('score'), 'elapsed': r.get('elapsed'),
                                      'rank_virtual': r.get('rank_virtual'),
                                      'rank': r.get('rank'), 'rated': r.get('rated'),
                                      'rperf': round(r.get('rperf', r['perf']), 1),
-                                     'perf': round(r['perf'], 1), 'rating': round(v, 1)}
-                                    for r, v in zip(rows, ratings)]}, fh, indent=1)
+                                     'perf': round(r['perf'], 1),
+                                     'rating': (round(chain[r['contest']], 1)
+                                                if r['contest'] in chain else None)}
+                                    for r in every]}, fh, indent=1)
         print(f'state: {state_path}')
 
-    if not args.no_plots and shown:
+    # plots: BOTH views are always written - the windowed career and the "every
+    # virtual counts" one - so the effect of --max-age is visible without a
+    # second run; with the window off they are identical, and the print says so.
+    # The x axis is when the run happened; --since narrows the view like the table.
+    if not args.no_plots and every:
         os.makedirs(args.outdir, exist_ok=True)
-        # plots follow the same view as the table: --since narrows them, and the
-        # x axis is when the run happened, not when the contest was held
-        perf_series = [{'date': r.get('run_ts') or r['date'], 'value': r['perf'],
-                        'label': r['contest']} for r, _ in shown]
-        rating_series = [{'date': r.get('run_ts') or r['date'], 'value': v,
-                          'label': r['contest']} for r, v in shown]
+
+        def _series(pairs):
+            perf = [{'date': r.get('run_ts') or r['date'], 'value': r['perf'],
+                     'label': r['contest']} for r, _ in pairs]
+            rating = [{'date': r.get('run_ts') or r['date'], 'value': v,
+                       'label': r['contest']} for r, v in pairs]
+            return perf, rating
+
+        perf_series, rating_series = _series(shown)
+        shown_all = list(zip(every, ratings_all))
+        if cut:
+            shown_all = [(r, v) for r, v in shown_all if (r['run_ts'] or 0) >= cut]
+        perf_all, rating_all = _series(shown_all)
+        all_label = ('every virtual' if max_age
+                     else 'every virtual - identical, the window is off')
         made = []
         for series, name, title, ylabel in (
                 (perf_series, 'virtual_performance.png',
-                 'AtCoder performance over virtual contests', 'performance'),
+                 f'AtCoder performance over virtual contests - {window_label}',
+                 'performance'),
                 (rating_series, 'virtual_rating.png',
-                 'Simulated AtCoder rating', 'rating')):
+                 f'Simulated AtCoder rating - {window_label}', 'rating'),
+                (perf_all, 'virtual_performance_all.png',
+                 f'AtCoder performance over virtual contests - {all_label}',
+                 'performance'),
+                (rating_all, 'virtual_rating_all.png',
+                 f'Simulated AtCoder rating - {all_label}', 'rating')):
             path = os.path.join(args.outdir, name)
-            if plotting.series_png(series, path, title + tag, ylabel):
+            if series and plotting.series_png(series, path, title + tag, ylabel):
                 made.append(path)
         html_path = plotting.report_html(
-            [('performance per virtual contest', perf_series),
-             ('simulated rating', rating_series)],
+            [(f'performance per virtual contest - {window_label}', perf_series),
+             (f'simulated rating - {window_label}', rating_series),
+             (f'performance per virtual contest - {all_label}', perf_all),
+             (f'simulated rating - {all_label}', rating_all)],
             os.path.join(args.outdir, 'virtual_history.html'),
             f'{user} - AtCoder virtual rating{tag}',
             note=('Ratings come from the official formulas; the rank is this '
-                  'virtual run inserted into the contest\'s real field.'
+                  'virtual run inserted into the contest\'s real field. Two views: '
+                  f'{window_label} first, then every virtual (no age limit).'
                   + (' EARLY VIEW: the discovery scan was still running, so more '
                      'runs may exist - the final pass rewrites these plots.'
                      if partial else '')))
         made.append(html_path)
         for path in made:
             print(f'plot: {path}')
+        if max_age:
+            print(f'plots: both views - {window_label} and every virtual')
+        else:
+            print('plots: both views - identical, the window is off')
 
     if args.csv and not partial:
         os.makedirs(os.path.dirname(os.path.abspath(args.csv)), exist_ok=True)
@@ -505,7 +592,7 @@ def render(rows, user, args, partial=False, source='submissions'):
                          f'{r["rank_virtual"]},{r["rank"]:.0f},{r["rated"]},'
                          f'{r["perf"]:.0f},{rating:.0f}\n')
         print(f'wrote {args.csv}')
-    return ratings[-1]
+    return ratings[-1] if ratings else None
 
 
 def main():
@@ -527,10 +614,18 @@ def main():
     ap.add_argument('--since', default=None,
                     help='YYYY-MM-DD: only contests starting on/after it (the '
                          'chain then starts at the first one kept)')
+    ap.add_argument('--max-age', default='1y', metavar='1y',
+                    help='a run counts only if its contest was held at most this '
+                         'long before the run (default 1y; 90d/12w/6m/1y or a '
+                         'number of days; "off" disables the limit)')
     ap.add_argument('--force', action='store_true',
                     help='recompute every contest (default: reuse out/virtual_state.json)')
     ap.add_argument('--no-plots', action='store_true')
     args = ap.parse_args()
+    try:
+        age.parse_max_age(args.max_age)
+    except ValueError as exc:
+        ap.error(str(exc))
 
     # incremental: a finished contest's virtual standings never change, so reuse
     state_path = os.path.join(args.outdir, 'virtual_state.json')
@@ -591,7 +686,9 @@ def main():
             if cid in have or r.get('perf') is None or r.get('rank') is None:
                 continue
             rows.append({'contest': cid, 'date': r.get('date'),
-                         'contest_date': r.get('contest_date'),
+                         'contest_date': (r.get('contest_date')
+                                          or (api.contest_meta(cid) or {})
+                                          .get('start_epoch_second')),
                          'score': r.get('score'), 'elapsed': r.get('elapsed'),
                          'rank_virtual': r.get('rank_virtual'),
                          'rank': r.get('rank'), 'rated': r.get('rated', 0),

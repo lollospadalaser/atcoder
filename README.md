@@ -76,6 +76,7 @@ apredict.py --contest abc350 --target 1900   # what rank/performance you need
 
 ahistory.py --user lollospadalaser --csv out/history.csv --html out/history.html
 asuggest.py --rating 1800 --count 10         # unsolved problems at your level
+asuggest.py --max-age off --count 10         # pool every virtual run, however old
 apick.py --user lollospadalaser --count 3    # random unsolved ABC/ARC/AGC
 apick.py --first --since 2023-01-01          # FIRST untouched contest from that date
 asimulate.py --contest abc300 --rank 1500    # rating from a virtual contest
@@ -180,7 +181,30 @@ Two things this had to get right, both measured against atcoder.jp's own numbers
 avirtual.py --contest abc395
 avirtual.py --all --csv out/virtual_rating.csv
 avirtual.py --picked        # only what apick.py queued, no site scan
+avirtual.py --all --max-age 2y   # widen the window (off = every run counts)
 ```
+
+**Recency window (`--max-age`).** A virtual run mixes two dates: the contest was
+held long before you ran it, and a 2021 round run in 2026 measures neither
+today's field nor your current level, so it adds noise to the chain instead of
+signal. A run counts only if `run_date - contest_start <= max-age`. The default
+is `1y` (a fixed 365.25 days, never a calendar year); acceptable forms are
+`90d`, `12w`, `6m`, `1y` or a bare number of days, and `off` / `none` / `all` /
+`0` disables the limit. Excluded runs contribute no performance and no rating
+and stay out of `asuggest.py`'s pool and base rating; a run with a missing date
+is kept and reported as unknown rather than dropped silently. Each excluded run
+is printed with the contest, the date it was held, the date you ran it and its
+age in days, and it stays in `out/virtual_state.json` with `valid: false`,
+`contest_date` and `age_days`, so widening the window later recovers it without
+recomputing anything. `--since` still only narrows what is shown - the chain
+always covers every kept run.
+
+Both views are written on every run: `out/virtual_performance.png` and
+`out/virtual_rating.png` are the windowed career,
+`out/virtual_performance_all.png` and `out/virtual_rating_all.png` are the
+second chain over every run (identical when the window is off), and
+`out/virtual_history.html` carries all four, windowed first. The closing line
+prints both final ratings side by side.
 
 `apick.py` records every contest it hands out in `out/pick_state.json -> pending`
 (`atlib/picks.py`). `avirtual.py` re-checks those first on every run - one
@@ -192,15 +216,17 @@ nothing else. A pick leaves the queue as soon as it became a rating row
 **Early view.** `--all` does not wait for the scan to finish before showing
 anything: as soon as the first batch is checked (the pending picks, or 25
 contests when there are none) it chains everything known so far, prints the
-table and rewrites `out/virtual_*.png` / `out/virtual_history.html` in place,
-all marked `(partial)`. The scan then continues and the final pass rewrites the
-same files unstamped. A partial pass never writes `out/virtual_state.json` and
-never consumes a pending pick, so `asuggest.py` can never read a half-scanned
-rating.
+table and rewrites the four `out/virtual_*.png` / `out/virtual_history.html` in
+place, all marked `(partial)`. The scan then continues and the final pass
+rewrites the same files unstamped. A partial pass never writes
+`out/virtual_state.json` and never consumes a pending pick, so `asuggest.py` can
+never read a half-scanned rating.
 
-Measured on Lollo's own runs: 27 of the 56 contests he has submissions in are
-real virtual participations (the others are practice submissions, which AtCoder
-does not record as virtual runs), final simulated rating **1561**.
+Measured on Lollo's own runs: 28 real virtual participations (the others among
+his 56 contests with submissions are practice runs, which AtCoder does not
+record as virtual runs). With the default window the chain ends at **1472**
+(27 runs - abc215 was held 2021-08-21 and run 2026-10-29, 1,895 days, so it does
+not count); counting every run gives **1504** after 28.
 
 AtCoder stores nothing for virtual participation, so there is no history to
 extend. `asimulate.py` keeps its own chain in `out/sim_<handle>.json`: give it
