@@ -2,17 +2,20 @@
 """Pick a random ABC / ARC / AGC you have never touched.
 
 Eligible = rated (rate_change != '-'), type in abc/arc/agc, started on/after
---since (default: exactly one year before the day the script runs), and NO
-submissions at all from you in it (not merely no AC: an attempted contest is not
-a clean virtual either). --allow-attempts falls back to the old "no accepted
-solution" rule.
+--since (default: exactly one year before the day the script runs) and, with
+--until, at/before that date (inclusive), and NO submissions at all from you in
+it (not merely no AC: an attempted contest is not a clean virtual either).
+--allow-attempts falls back to the old "no accepted solution" rule.
 
 --first replaces the random draw with the EARLIEST eligible contest at/after
 --since (chronological catch-up); --count N then takes the N earliest.
 
-    apick.py [--type abc,arc,agc] [--since YYYY-MM-DD] [--count 1]
-             [--exclude abc350,abc351] [--fit-rating] [--allow-attempts]
-             [--first]
+--json prints one JSON array of the picks (id, date, rate_change, rated_range,
+virtual_url) and keeps every informational line off stdout.
+
+    apick.py [--type abc,arc,agc] [--since YYYY-MM-DD] [--until YYYY-MM-DD]
+             [--count 1] [--exclude abc350,abc351] [--fit-rating]
+             [--allow-attempts] [--first] [--json]
 """
 import argparse
 import datetime as dt
@@ -31,6 +34,11 @@ DAY = 24 * 3600
 def epoch(date_str):
     return int(dt.datetime.strptime(date_str, '%Y-%m-%d').replace(
         tzinfo=dt.timezone.utc).timestamp())
+
+
+def virtual_url(cid):
+    """Where a pick is actually entered: AtCoder's virtual-participation page."""
+    return f'https://atcoder.jp/contests/{cid}/virtual'
 
 
 def default_since(now=None):
@@ -67,6 +75,9 @@ def main():
     ap.add_argument('--since', default=None,
                     help='earliest date, YYYY-MM-DD (default: exactly one year '
                          'before today)')
+    ap.add_argument('--until', default=None, metavar='YYYY-MM-DD',
+                    help='bounds the window from above, inclusive (default: no '
+                         'upper bound)')
     ap.add_argument('--count', type=int, default=1)
     ap.add_argument('--exclude', default='')
     ap.add_argument('--refresh', action='store_true')
@@ -77,15 +88,25 @@ def main():
     ap.add_argument('--first', action='store_true',
                     help='take the EARLIEST eligible contest at/after --since '
                          'instead of a random one (--count N = the N earliest)')
+    ap.add_argument('--json', action='store_true',
+                    help='print one JSON array of the picks on stdout, every '
+                         'other line goes to stderr')
     args = ap.parse_args()
+    # --json owns stdout: the array is the only thing a consumer reads there.
+    def log(*a, **kw):
+        print(*a, file=sys.stderr if args.json else sys.stdout, **kw)
 
     kinds = {k.strip().lower() for k in args.type.split(',') if k.strip()}
     since_str = args.since or default_since()
     since = epoch(since_str)
+    # the whole --until DAY counts: epoch('YYYY-MM-DD') is midnight UTC, so a
+    # contest starting at 12:00 that day must still be inside
+    until = (epoch(args.until) + DAY) if args.until else None
     exclude = {c.strip() for c in args.exclude.split(',') if c.strip()}
     if not args.since:
-        print(f'window: contests from {since_str} onward (default = one year '
-              f'before today; --since to override)')
+        log(f'window: contests from {since_str} onward (default = one year '
+            f'before today; --since to override)'
+            + (f', up to {args.until}' if args.until else ''))
 
     contests = api.contests(refresh=args.refresh)
     touched_any, touched_ac = touched_contests(args.user, refresh=args.refresh)
@@ -97,7 +118,7 @@ def main():
         base = (state or {}).get('final_rating')
         if base is None:
             sys.exit('--fit-rating needs out/virtual_state.json: run avirtual.py --all')
-        print(f'fit-rating: considering only rounds rated for {base:.0f}')
+        log(f'fit-rating: considering only rounds rated for {base:.0f}')
 
     pool = []
     for c in contests:
@@ -108,6 +129,8 @@ def main():
         if c.get('rate_change') in (None, '-'):
             continue
         if c['start_epoch_second'] < since:
+            continue
+        if until is not None and c['start_epoch_second'] > until:
             continue
         if cid in skip or cid in exclude:
             continue
@@ -125,21 +148,34 @@ def main():
     # --first: chronological catch-up (the pool is date-sorted, so the head of
     # it IS the first untouched contest after --since); otherwise a random draw.
     picks = pool[:n] if args.first else random.sample(pool, n)
-    print(f'pool: {len(pool)} untouched contests '
-          f'({", ".join(f"{k}:{sum(1 for c in pool if c.startswith(k))}" for k in sorted(kinds))})'
-          f' | excluded: {len(touched_any)} touched'
-          + (f' ({len(touched_any - touched_ac)} attempted without AC)' if not args.allow_attempts else ''))
+    log(f'pool: {len(pool)} untouched contests '
+        f'({", ".join(f"{k}:{sum(1 for c in pool if c.startswith(k))}" for k in sorted(kinds))})'
+        f' | excluded: {len(touched_any)} touched'
+        + (f' ({len(touched_any - touched_ac)} attempted without AC)' if not args.allow_attempts else ''))
     if args.first:
-        print(f'first {len(picks)} from {args.since} (chronological, no draw)')
+        log(f'first {len(picks)} from {args.since} (chronological, no draw)')
+    entries = []
     for cid in picks:
         meta = by_id[cid]
-        date = dt.datetime.fromtimestamp(meta['start_epoch_second'],
-                                         dt.timezone.utc).strftime('%Y-%m-%d')
-        print(f'{cid}  {date}  rated {meta["rate_change"]}  https://atcoder.jp/contests/{cid}')
+        rr = ranges.parse_rate_change(meta.get('rate_change'))
+        entries.append({
+            'id': cid,
+            'date': dt.datetime.fromtimestamp(meta['start_epoch_second'],
+                                              dt.timezone.utc).strftime('%Y-%m-%d'),
+            'rate_change': meta.get('rate_change'),
+            'rated_range': list(rr) if rr else None,
+            'virtual_url': virtual_url(cid),
+        })
+    if args.json:
+        json.dump(entries, sys.stdout)
+        sys.stdout.write('\n')
+    else:
+        for e in entries:
+            print(f'{e["id"]}  {e["date"]}  rated {e["rate_change"]}  {e["virtual_url"]}')
 
     queue = picksq.record_picks(picks)
-    print(f'queued for the next avirtual run: {", ".join(queue) or "-"} '
-          f'(avirtual.py checks these directly, no site scan)')
+    log(f'queued for the next avirtual run: {", ".join(queue) or "-"} '
+        f'(avirtual.py checks these directly, no site scan)')
 
 
 if __name__ == '__main__':
