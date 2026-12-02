@@ -29,6 +29,10 @@ UA = {'User-Agent': ('Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKi
                      ' (KHTML, like Gecko) Chrome/124.0 Safari/537.36'),
       'Accept-Language': 'en-US,en;q=0.9'}
 MIN_INTERVAL = 1.0
+# Submission pages: the newest one answers "did he solve X yet", so it must not
+# sit in the cache for hours; the older pages never change and stay cheap.
+SUBS_FIRST_PAGE_TTL = 15 * 60
+SUBS_OLD_PAGE_TTL = 6 * 3600
 _last = [0.0]
 
 
@@ -170,12 +174,20 @@ def history(user, ttl=6 * 3600):
 # submissions (kenkoooo v3)
 # --------------------------------------------------------------------------- #
 def submissions(user, from_second=0, sleep=0.7):
-    """All submissions of a user, newest first, paged by `from_second`."""
+    """All submissions of a user, newest first, paged by `from_second`.
+
+    The NEWEST page gets a short TTL (SUBS_FIRST_PAGE_TTL) and the older pages
+    the long one: the question every caller actually asks ("did he solve this
+    yet?") is answered by the newest page alone, and a 6h TTL there made the
+    practice app keep offering a task he had AC'd minutes earlier. One extra
+    request per run is the whole cost.
+    """
     out, start, guard = [], int(from_second), 0
     while True:
         url = ('https://kenkoooo.com/atcoder/atcoder-api/v3/user/submissions'
                f'?user={urllib.parse.quote(user)}&from_second={start}')
-        chunk = get_json(url, f'subs__{user.lower()}__{start}', ttl=6 * 3600)
+        ttl = SUBS_FIRST_PAGE_TTL if start == 0 else SUBS_OLD_PAGE_TTL
+        chunk = get_json(url, f'subs__{user.lower()}__{start}', ttl=ttl)
         if not chunk:
             break
         out.extend(chunk)
