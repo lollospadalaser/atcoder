@@ -1,6 +1,7 @@
+# local-only byproducts (never part of the repo)
 cache/
-out/*.json
-out/*.csv
-out/*.html
+out/
 .session_cookies.json
 __pycache__/
+*.pyc
+.DS_Store
